@@ -10,7 +10,7 @@ import logging
 import math
 import random
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from homeassistant.components import persistent_notification
 from homeassistant.components.recorder import get_instance
@@ -77,9 +77,11 @@ from .statistics_hourly import (
     cost_tolerance,
     day_records_match,
     detect_hourly_days,
+    expected_hour_starts,
     merge_series_rows,
     ny_midnight_utc,
     parse_day,
+    promotion_tolerance,
     rows_by_day,
     unreplaceable_days,
     validate_hourly_days,
@@ -378,6 +380,27 @@ def _return_statistic_metadata(clean_meter: str) -> StatisticMetaData:
     )
 
 
+_RETURN_COMPENSATION_SUFFIX = "_electricity_return_compensation"
+
+
+def _return_compensation_metadata(clean_meter: str) -> StatisticMetaData:
+    """Return the metadata for one account's estimated export compensation (USD).
+
+    An estimate of the returned energy at the account's own effective import
+    rate, never a bill credit: the name says Estimated, like the gross cost.
+    """
+    return StatisticMetaData(
+        has_mean=False,
+        mean_type=StatisticMeanType.NONE,
+        has_sum=True,
+        name="PSE&G Electricity Return Compensation (Estimated)",
+        source=DOMAIN,
+        statistic_id=f"{DOMAIN}:{clean_meter}{_RETURN_COMPENSATION_SUFFIX}",
+        unit_class=None,
+        unit_of_measurement="USD",
+    )
+
+
 # Journal replay resolves metadata only through this table of recognized suffixes,
 # longest first. An id outside it is refused before any recorder write: guessing
 # would replay rows under another series' name and unit.
@@ -385,6 +408,7 @@ _STATISTIC_METADATA_BY_SUFFIX: tuple[tuple[str, Callable[[str], StatisticMetaDat
     ("_energy_consumption", lambda clean_meter: _statistic_metadata(clean_meter)[0]),
     ("_energy_cost", lambda clean_meter: _statistic_metadata(clean_meter)[1]),
     (_RETURN_SUFFIX, _return_statistic_metadata),
+    (_RETURN_COMPENSATION_SUFFIX, _return_compensation_metadata),
 )
 _CLEAN_METER_RE = re.compile(r"[a-z0-9_]+")
 
@@ -538,16 +562,233 @@ def _normalise_daily_return(records: list[dict[str, Any]]) -> dict[date, float]:
         if not isinstance(record, dict) or "return_kwh" not in record:
             continue
         day = parse_day(record.get("date"))
-        value = record.get("return_kwh")
-        if day is None or isinstance(value, bool) or not isinstance(value, (int, float)):
-            continue
-        try:
-            kwh = float(value)
-        except OverflowError:
-            continue
-        if math.isfinite(kwh) and kwh >= 0:
+        kwh = _usable_state(record.get("return_kwh"))
+        if day is not None and kwh is not None:
             daily[day] = kwh
     return daily
+
+
+def _clean_meter_id(meter_id: Any) -> str:
+    """Return the account-derived stem shared by every statistic id of an entry."""
+    return re.sub(r"[^a-z0-9_]+", "_", str(meter_id).lower()).strip("_") or "meter"
+
+
+def _usable_state(value: Any) -> float | None:
+    """Return a stored state as a finite, nonnegative float, or None."""
+    reading = _finite_reading(value)
+    return reading if reading is not None and reading >= 0 else None
+
+
+def _day_state_total(rows: list[tuple[datetime, float | None]]) -> float | None:
+    """Sum a day's states only when every value and the total are usable."""
+    states: list[float] = []
+    for _, value in rows:
+        state = _usable_state(value)
+        if state is None:
+            return None
+        states.append(state)
+    try:
+        return math.fsum(states)
+    except OverflowError:
+        return None
+
+
+def _is_complete_day(day: date, starts: list[datetime]) -> bool:
+    return starts == [ny_midnight_utc(day)] or starts == expected_hour_starts(day)
+
+
+def _gross_day_rates(
+    consumption: list[tuple[datetime, float | None]],
+    cost: list[tuple[datetime, float | None]],
+) -> dict[date, float]:
+    """Return each New York day's estimated import rate from stored gross states.
+
+    Only this entry's estimated gross pair counts, and only its states, never a
+    cumulative sum or any portal cost evidence. A day qualifies when both series
+    hold the same row shape for it: one New York midnight row each, or the
+    complete hourly grid each. Every state must be finite and nonnegative, and
+    both the day's kWh and its dollars must be positive: zero cents alone cannot
+    tell a zero rate from rounding. Any other day is left out, so the caller
+    falls back to the configured rate for it.
+    """
+    dollars_by_day = rows_by_day(cost)
+    rates: dict[date, float] = {}
+    for day, kwh_rows in rows_by_day(consumption).items():
+        dollar_rows = dollars_by_day.get(day) or []
+        starts = [start for start, _state in kwh_rows]
+        if starts != [start for start, _state in dollar_rows]:
+            continue
+        if not _is_complete_day(day, starts):
+            continue
+        kwh = _day_state_total(kwh_rows)
+        dollars = _day_state_total(dollar_rows)
+        if kwh and dollars and (rate := _finite_reading(dollars / kwh)) is not None:
+            rates[day] = rate
+    return rates
+
+
+class _ReturnRates(NamedTuple):
+    """Export compensation pricing inputs captured once per import."""
+
+    gross: dict[date, float]
+    fallback: float
+    error: PsegStatisticsError | None
+
+
+# Newest valued export days kept for the card's daily history (it shows 14).
+_RETURN_VALUATION_DAYS = 31
+_MICROS = 10**STATISTICS_PRECISION
+
+
+def _allocate_dollars(total: float, weights: list[float]) -> list[float] | None:
+    """Split a six-decimal dollar total over rows by weight so the parts add up.
+
+    Integer micro-dollar largest-remainder allocation: deterministic, never
+    negative, and the parts sum to the total exactly at six decimals. Returns
+    None when a positive total has no positive weight to follow.
+    """
+    if not weights or not math.isfinite(total * _MICROS):
+        return None
+    total_micros = round(total * _MICROS)
+    if total_micros == 0:
+        return [0.0] * len(weights)
+    # Float denominators are powers of two. Scaling to the largest gives exact
+    # integer weights, including observations smaller than one micro-kWh.
+    ratios = [weight.as_integer_ratio() for weight in weights]
+    scale = max(denominator for _, denominator in ratios)
+    units = [numerator * (scale // denominator) for numerator, denominator in ratios]
+    weight_sum = sum(units)
+    if weight_sum == 0:
+        return None
+    shares = [total_micros * weight // weight_sum for weight in units]
+    remainders = [total_micros * weight % weight_sum for weight in units]
+    leftover = total_micros - sum(shares)
+    for index in sorted(range(len(shares)), key=lambda i: (-remainders[i], i))[:leftover]:
+        shares[index] += 1
+    return [share / _MICROS for share in shares]
+
+
+def _price_return_rows(
+    rows: list[tuple[datetime, float | None]], rate: float
+) -> dict[datetime, float | None]:
+    """Value the day's total at one rate and distribute it to six decimals."""
+    kwh = _day_state_total(rows)
+    if kwh is not None and (total := _finite_reading(kwh * rate)) is not None:
+        allocated = _allocate_dollars(total, [state or 0.0 for _, state in rows])
+        if allocated is not None:
+            return {start: value for (start, _), value in zip(rows, allocated)}
+    raise PsegStatisticsError("Cannot represent the estimated export compensation")
+
+
+def _value_return_day(
+    day: date,
+    new_rows: list[tuple[datetime, float | None]],
+    old_export: list[tuple[datetime, float | None]],
+    old_compensation: list[tuple[datetime, float | None]],
+    gross_rates: dict[date, float],
+    fallback_rate: float,
+    counts: dict[str, int],
+) -> dict[datetime, float | None]:
+    """Return one New York day's compensation rows (see _plan_return_compensation)."""
+    kept: dict[datetime, float | None] = dict(old_compensation)
+    if not new_rows:
+        # A compensation day without its kWh counterpart keeps its own rows.
+        return kept
+
+    def first_valuation() -> dict[datetime, float | None]:
+        rate = gross_rates.get(day)
+        counts["gross_rate" if rate is not None else "configured_rate"] += 1
+        return _price_return_rows(new_rows, fallback_rate if rate is None else rate)
+
+    if not old_compensation:
+        return first_valuation()
+    old_starts = [start for start, _state in old_compensation]
+    dollars = _day_state_total(old_compensation)
+    old_kwh = _day_state_total(old_export)
+    new_kwh = _day_state_total(new_rows)
+    if old_export and not (
+        _is_complete_day(day, old_starts)
+        and old_starts == [start for start, _state in old_export]
+        and set(old_starts) <= {start for start, _state in new_rows}
+        and dollars is not None
+        and old_kwh is not None
+        and new_kwh is not None
+    ):
+        # The stored pair cannot say what the stored dollars priced: keep them.
+        counts["discrepancy"] += 1
+        return kept
+    if not old_export:
+        # Only the compensation day survived; its kWh counterpart is being
+        # repaired. Keep the stored valuation as it is.
+        counts["kept"] += 1
+        return kept
+    if day_records_match(old_export, [{"start": start, "kwh": kwh} for start, kwh in new_rows]):
+        return kept
+
+    promotion = len(new_rows) > 1 and old_starts == [ny_midnight_utc(day)]
+    tolerance = promotion_tolerance(old_kwh) if promotion else 10**-STATISTICS_PRECISION
+    if (new_kwh > 0) == (old_kwh > 0) and values_close(
+        new_kwh, old_kwh, abs_tol=tolerance
+    ):
+        # Unchanged quantity, new row shape (daily-to-hourly promotion): the
+        # stored dollar total is kept exactly and spread over the new rows.
+        allocated = _allocate_dollars(dollars, [state or 0.0 for _start, state in new_rows])
+        if allocated is None:
+            counts["discrepancy"] += 1
+            return kept
+        counts["kept"] += 1
+        return {start: value for (start, _state), value in zip(new_rows, allocated)}
+    if old_kwh > 0:
+        # A real usage correction keeps this day's own effective valuation.
+        counts["revalued"] += 1
+        return _price_return_rows(new_rows, dollars / old_kwh)
+    if dollars == 0:
+        # A zero-return, zero-dollar day stays zero until positive export
+        # arrives; that export is then priced like a first valuation.
+        return first_valuation()
+    counts["discrepancy"] += 1
+    return kept
+
+
+def _plan_return_compensation(
+    export_rows: dict[datetime, float | None],
+    stored_export: list[tuple[datetime, float | None]],
+    stored_compensation: list[tuple[datetime, float | None]],
+    gross_rates: dict[date, float],
+    fallback_rate: float,
+) -> tuple[dict[datetime, float | None], dict[str, int]]:
+    """Return the compensation rows for every day from the mutation's first start.
+
+    ``export_rows`` are the export states this run leaves in place (stored rows
+    merged with the import), ``stored_*`` the pre-write rows of both series.
+
+    A day without stored compensation is priced once: export kWh times that
+    day's rate from the pre-write gross states (``gross_rates``), else the
+    configured rate captured for this import. A day already valued keeps its own
+    valuation: unchanged export keeps its exact stored rows; the same quantity in
+    a new row shape (daily-to-hourly promotion) keeps its exact stored dollar
+    total, spread over the hours; a real usage correction is priced at the day's
+    stored dollars per stored kWh. A day whose stored pair cannot support that,
+    or a compensation day whose export is missing, keeps its stored rows.
+    """
+    final_by_day = rows_by_day(list(export_rows.items()))
+    old_export_by_day = rows_by_day(stored_export)
+    old_compensation_by_day = rows_by_day(stored_compensation)
+    counts = {"gross_rate": 0, "configured_rate": 0, "revalued": 0, "kept": 0, "discrepancy": 0}
+    planned: dict[datetime, float | None] = {}
+    for day in sorted(set(final_by_day) | set(old_compensation_by_day)):
+        planned.update(
+            _value_return_day(
+                day,
+                final_by_day.get(day, []),
+                old_export_by_day.get(day, []),
+                old_compensation_by_day.get(day, []),
+                gross_rates,
+                fallback_rate,
+                counts,
+            )
+        )
+    return planned, counts
 
 
 def build_external_statistics(

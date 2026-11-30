@@ -11,6 +11,7 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from homeassistant.components.recorder.statistics import valid_statistic_id
 from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.recorder import DATA_INSTANCE
@@ -21,6 +22,7 @@ from custom_components.pseg.coordinator import (
     PsegDataUpdateCoordinator,
     _normalise_daily_return,
     _resolve_statistic_metadata,
+    _return_compensation_metadata,
     _return_statistic_metadata,
 )
 from custom_components.pseg.statistics_hourly import (
@@ -49,13 +51,42 @@ def test_return_metadata_is_an_account_scoped_energy_sum() -> None:
     )
 
 
+def test_compensation_metadata_is_an_account_scoped_estimated_usd_sum() -> None:
+    metadata = _return_compensation_metadata("m1")
+    assert metadata == {
+        "has_mean": False,
+        "mean_type": coord_mod.StatisticMeanType.NONE,
+        "has_sum": True,
+        "name": "PSE&G Electricity Return Compensation (Estimated)",
+        "source": "pseg",
+        "statistic_id": "pseg:m1_electricity_return_compensation",
+        "unit_class": None,
+        "unit_of_measurement": "USD",
+    }
+    assert valid_statistic_id(metadata["statistic_id"])
+    # The strict replay resolver returns the writer's exact metadata, and the
+    # longer compensation suffix never resolves as the kWh export series.
+    assert _resolve_statistic_metadata("pseg:m1_electricity_return_compensation") == metadata
+    assert _resolve_statistic_metadata("pseg:m1_electricity_return") == (
+        _return_statistic_metadata("m1")
+    )
+    assert _resolve_statistic_metadata("pseg:123_electricity_return_compensation")[
+        "statistic_id"
+    ] == "pseg:123_electricity_return_compensation"
+    # HA's own id rule still applies: an id it would reject never resolves.
+    assert not valid_statistic_id("pseg:m1__electricity_return_compensation")
+    assert _resolve_statistic_metadata("pseg:m1__electricity_return_compensation") is None
+
+
 @pytest.mark.parametrize(
     "statistic_id",
     [
         "pseg:electricity_return",
         "pseg:_electricity_return",
-        "pseg:m1_electricity_return_compensation",
         "pseg:m1_electricity_returned",
+        "pseg:m1_electricity_return_compensated",
+        "pseg:_electricity_return_compensation",
+        "pseg:electricity_return_compensation",
     ],
 )
 def test_upstream_singleton_and_unimplemented_ids_do_not_resolve(statistic_id: str) -> None:
@@ -84,19 +115,18 @@ def test_daily_export_keeps_only_finite_nonnegative_observations() -> None:
     }
 
 
-def test_default_two_year_backfill_with_a_full_hourly_tail_fits_one_export_journal() -> None:
-    """Bound proof for MAX_PENDING_ROWS: export journals one series per mutation.
+def test_export_family_journal_bound_for_a_default_two_year_backfill() -> None:
+    """Bound proof for MAX_PENDING_ROWS with export and compensation in one journal.
 
-    The worst default backfill re-chains every stored row from its first day, so
-    731 New York days that were all promoted to hourly (23/24/25 rows each) is the
-    largest export mutation it can produce. Longer ranges are refused by
-    StatisticsStateStore.async_begin before any recorder write.
+    An inclusive two-year span fits in one series even at 25 rows per day.
+    A two-series journal covering such a tail exceeds the aggregate cap.
+    The recorder test exercises that refusal with a reduced cap and verifies
+    that neither series was written and the journal was left clear.
     """
     first = date(2024, 11, 29)
     rows = sum(len(expected_hour_starts(first + timedelta(days=offset))) for offset in range(731))
     assert rows == 731 * 24
-    assert rows < MAX_PENDING_ROWS
-    # Gross journals two series per mutation, which is why export is separate.
+    assert 731 * 25 < MAX_PENDING_ROWS
     assert 2 * rows > MAX_PENDING_ROWS
 
 
