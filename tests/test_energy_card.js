@@ -416,6 +416,16 @@ test("split displays a known export leg when import is unavailable, and net stay
   assert.deepEqual(stats(net)[0], ["Net (est $)", "-"]);
 });
 
+test("net names both legs when import and export are both unavailable", () => {
+  const entity = fixtureState("solar");
+  entity.attributes.history_14d.at(-1).kwh = null;
+  delete entity.attributes.history_14d.at(-1).return_kwh;
+  delete entity.attributes.history_14d.at(-1).return_cost;
+  const net = render({ entity: "sensor.a", solar_view: "net" }, { "sensor.a": entity });
+  assert.match(column(net, daysAgo(1)), /class="net-unknown"/);
+  assert.match(title(column(net, daysAgo(1))), /Net unknown \(import and export unavailable\)/);
+});
+
 test("dollar mode values export only from its own estimate, at its own rate", () => {
   const html = render({ entity: "sensor.a" }, { ...SOLAR, ...DOLLARS });
   assert.match(html, /▲ Import ▼ Export · estimated \$/);

@@ -334,7 +334,9 @@ class PsegEnergyCard extends HTMLElement {
         title = `${d.date}: No Data`;
         inner = `<div class="bar-up gross-missing" style="height: 4%;"></div>`;
       } else if (view === "net") {
-        const missingLeg = d.imp === null ? "import" : "export";
+        const missingLeg = d.imp === null && d.exp === null
+          ? "import and export"
+          : d.imp === null ? "import" : "export";
         title = `${d.date}: Net ${amount(d.net, `unknown (${missingLeg} unavailable)`)}${estimate}`;
         if (d.net === null) {
           inner = `<div class="net-unknown"></div><span class="solar-val solar-val-up">?</span>`;
