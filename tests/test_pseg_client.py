@@ -3181,6 +3181,40 @@ def test_solar_out_of_float_range_sibling_does_not_break_valid_series() -> None:
     assert [r["kwh"] for r in hourly_parsed["hourly_records"]] == [3.0]
 
 
+def test_solar_selected_series_with_out_of_float_range_reading_keeps_valid_points() -> None:
+    """An int beyond float range inside the chosen delivered series is one bad point, not a crash."""
+    day_obj = date(2026, 10, 20)
+    client = PsegClient(price_per_kwh=0.2)
+    daily_payload = {
+        "Data": {
+            "series": [
+                _meter("Meter #111 (RS)", [("10/19/2026", 0.0), ("10/20/2026", 0.0)]),
+                _meter("Meter #111 (RS)", [("10/19/2026", 3.0), ("10/20/2026", 10**309)]),
+            ]
+        }
+    }
+    daily_parsed = client._parse_chart_data(daily_payload)
+    assert [(d["date"], d["kwh"]) for d in daily_parsed["history_14d"]] == [("2026-10-19", 3.0)]
+
+    hourly_payload = {
+        "Data": {
+            "series": [
+                {
+                    "name": "Meter #111 (RS)",
+                    "data": [_solar_hourly_point(day_obj, 0, 0.0), _solar_hourly_point(day_obj, 1, 0.0)],
+                },
+                {
+                    "name": "Meter #111 (RS)",
+                    "data": [_solar_hourly_point(day_obj, 0, 3.0), _solar_hourly_point(day_obj, 1, 10**309)],
+                },
+            ]
+        }
+    }
+    hourly_parsed = client._parse_hourly_chart(hourly_payload)
+    assert [r["kwh"] for r in hourly_parsed["hourly_records"]] == [3.0]
+    assert hourly_parsed["hourly_invalid_points"] == 1
+
+
 def test_solar_comparison_series_precedence() -> None:
     """Comparison-year series with a different name never beats the primary exact-name group."""
     day_obj = date(2026, 10, 20)

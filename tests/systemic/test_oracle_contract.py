@@ -320,6 +320,38 @@ def test_i9_reauth_flow_must_belong_to_the_failing_entry() -> None:
     assert not has_entry_reauth_flow((own,), None)
 
 
+@pytest.mark.parametrize(
+    ("flows", "expect_i9"),
+    [
+        ((), True),
+        (({"handler": "pseg", "context": {"source": "user"}},), True),
+        (({"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_b"}},), True),
+        (({"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_a"}},), False),
+    ],
+    ids=["no_flow", "setup_flow", "other_entry_reauth", "own_reauth"],
+)
+def test_i9_observe_step_requires_the_failing_entrys_reauth(flows, expect_i9) -> None:
+    """The live observer, not just the helper, rejects wrong-entry and setup flows."""
+    driver = SimpleNamespace(
+        hass=object(),
+        entry=SimpleNamespace(entry_id="entry_a", state=ConfigEntryState.LOADED),
+        coordinator=SimpleNamespace(
+            auth_required=True,
+            _unsub_keepalive=object(),
+            last_update_success=False,
+            last_exception=None,
+        ),
+        portal=SimpleNamespace(dispatches=[]),
+        renewal_events=(),
+        auth_sends=(),
+        last_advance_timer_dispatches=None,
+    )
+    oracle = Oracle()
+    violations = oracle.observe_step(driver, "failure", _make_dummy_snapshot(flows=flows))
+    i9 = [v for v in violations if v.code == ViolationCode.I9]
+    assert bool(i9) is expect_i9, [str(v) for v in violations]
+
+
 def test_i12_checks_both_series_and_journal() -> None:
     """I12 compares both series and journal state around auth failure."""
     oracle = Oracle()

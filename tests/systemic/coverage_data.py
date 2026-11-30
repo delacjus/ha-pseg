@@ -482,8 +482,8 @@ BASELINE_FAST = {
         "9dadfe4e25dfcca8246aa0857852cc6cabde9a349a1719e2395e4643954a7985",
     ),
     "tests/systemic/test_oracle_contract.py": (
-        22,
-        "62504ce6414361f72c0ee3060173d027e00013eb3930fd13dd4936e332570a3f",
+        26,
+        "0046b72032aeab026caf2d5e94990c7e9bc42afa4d769e677cacdb33da89a653",
     ),
     "tests/systemic/test_oracle_real_driver.py": (
         15,
@@ -626,8 +626,8 @@ BASELINE_FAST = {
         "71230b3ba553548398c220e5cb34ee76230f6d93bee719a99fd084fdb7ffc36c",
     ),
     "tests/test_pseg_client.py": (
-        142,
-        "e169ae24e19dfb7590c9cab3f447bdd2ce84ef241524cad091406aa3df1ea7a2",
+        143,
+        "27d686dc86e83d3459245b571a13321fdd89a1babe7bcf49ba12ab1bc1c539d9",
     ),
     "tests/test_release_check.py": (
         47,

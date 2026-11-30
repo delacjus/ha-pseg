@@ -142,6 +142,22 @@ def _contributing_meter_ids(records: Iterable[Any]) -> list[str]:
     return seen
 
 
+def _finite_reading(y: Any) -> float | None:
+    """Return a chart y reading as a finite float, or None when it is unusable.
+
+    Bools, non-numbers, NaN/inf and ints beyond float range (which make
+    float() and math.isfinite() raise OverflowError) are all unusable readings,
+    never a reason to fail the whole chart.
+    """
+    if isinstance(y, bool) or not isinstance(y, (int, float)):
+        return None
+    try:
+        value = float(y)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _series_numeric_values(series: dict[str, Any]) -> list[float]:
     """Return finite numeric y readings from a chart series, ignoring bool/malformed."""
     raw_points = series.get("data")
@@ -151,16 +167,8 @@ def _series_numeric_values(series: dict[str, Any]) -> list[float]:
     for pt in raw_points:
         if not isinstance(pt, dict):
             continue
-        y = pt.get("y")
-        if isinstance(y, bool) or not isinstance(y, (int, float)):
-            continue
-        try:
-            value = float(y)
-        except OverflowError:
-            # An int beyond float range is no sign evidence; the chosen series'
-            # own parser still applies its usual validation to every point.
-            continue
-        if math.isfinite(value):
+        value = _finite_reading(pt.get("y"))
+        if value is not None:
             values.append(value)
     return values
 
@@ -2861,13 +2869,8 @@ class PsegClient:
                     invalid += 1
                     continue
                 x = point.get("x")
-                y = point.get("y")
-                if (
-                    isinstance(y, bool)
-                    or not isinstance(y, (int, float))
-                    or not math.isfinite(y)
-                    or y < 0
-                ):
+                y = _finite_reading(point.get("y"))
+                if y is None or y < 0:
                     invalid += 1
                     continue
                 if (
@@ -3076,11 +3079,10 @@ class PsegClient:
                 except TypeError, ValueError:
                     _LOGGER.debug("Skipping meter %s point with invalid date", meter_id)
                     continue
-                y = pt.get("y")
-                if isinstance(y, bool) or not isinstance(y, (int, float)) or not math.isfinite(y):
+                usage = _finite_reading(pt.get("y"))
+                if usage is None:
                     _LOGGER.debug("Skipping meter %s point with non-numeric usage", meter_id)
                     continue
-                usage = float(y)
                 if date_iso in meter_days:
                     if meter_days[date_iso] != usage:
                         raise PsegTransientError(
