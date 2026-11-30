@@ -158,14 +158,50 @@ def _finite_reading(y: Any) -> float | None:
     return value if math.isfinite(value) else None
 
 
-def _series_numeric_values(series: dict[str, Any]) -> list[float]:
-    """Return finite numeric y readings from a chart series, ignoring bool/malformed."""
+def _is_daily_point(point: dict[str, Any]) -> bool:
+    """Return True when a daily chart point carries a valid ``MM/DD/YYYY`` date."""
+    header = point.get("hs")
+    start = header.get("start") if isinstance(header, dict) else None
+    try:
+        datetime.strptime(start, "%m/%d/%Y")
+    except TypeError, ValueError:
+        return False
+    return True
+
+
+def _is_hourly_point(point: dict[str, Any]) -> bool:
+    """Return True when an hourly chart point's ``x`` names a valid hour start.
+
+    The same x checks the hourly parser applies before it counts a point: real
+    epoch milliseconds, an existing New York wall-clock time, exactly on the hour.
+    """
+    x = point.get("x")
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        return False
+    timestamp = float(x)
+    if not 1e12 <= timestamp <= 4e12:
+        return False
+    start, wall_status = ny_wall_ms_to_utc(timestamp)
+    if start is None or wall_status == "dst_nonexistent":
+        return False
+    wall = datetime.fromtimestamp(timestamp / 1000, tz=UTC)
+    return not (wall.minute or wall.second or wall.microsecond)
+
+
+def _series_numeric_values(
+    series: dict[str, Any], is_valid_point: Callable[[dict[str, Any]], bool]
+) -> list[float]:
+    """Return finite y readings from the points with a valid date or interval.
+
+    Only these readings are sign evidence: a reading the parser would drop for
+    its date or interval must never make a series look delivered or export.
+    """
     raw_points = series.get("data")
     if not isinstance(raw_points, list):
         return []
     values: list[float] = []
     for pt in raw_points:
-        if not isinstance(pt, dict):
+        if not isinstance(pt, dict) or not is_valid_point(pt):
             continue
         value = _finite_reading(pt.get("y"))
         if value is not None:
@@ -178,7 +214,9 @@ def _is_signed_export_values(values: list[float]) -> bool:
     return bool(values) and all(v <= 0 for v in values) and any(v < 0 for v in values)
 
 
-def _select_delivered_series(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _select_delivered_series(
+    candidates: list[dict[str, Any]], is_valid_point: Callable[[dict[str, Any]], bool]
+) -> dict[str, Any] | None:
     """Select the delivered series from one meter's exact-name series group.
 
     Net-metered solar accounts expose two series with the same ``Meter #...`` name:
@@ -186,12 +224,15 @@ def _select_delivered_series(candidates: list[dict[str, Any]]) -> dict[str, Any]
     finite numeric readings are all nonnegative with at least one positive value,
     then the first all-zero series. A single series retains legacy downstream
     validation; in a paired group, a nonpositive series with a strictly negative
-    reading never feeds delivered data.
+    reading never feeds delivered data. Signs are read only from points with a
+    valid date (daily) or hour start (hourly).
     """
     if len(candidates) == 1:
         # Non-solar accounts: keep the legacy path's validation order untouched.
         return candidates[0]
-    classified = [(series, _series_numeric_values(series)) for series in candidates]
+    classified = [
+        (series, _series_numeric_values(series, is_valid_point)) for series in candidates
+    ]
     for series, vals in classified:
         if vals and all(v >= 0 for v in vals) and any(v > 0 for v in vals):
             return series
@@ -205,21 +246,26 @@ def _select_delivered_series(candidates: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def _select_return_series(
-    candidates: list[dict[str, Any]], delivered: dict[str, Any] | None
+    candidates: list[dict[str, Any]],
+    delivered: dict[str, Any] | None,
+    is_valid_point: Callable[[dict[str, Any]], bool],
 ) -> dict[str, Any] | None:
     """Select the export (received) sibling of one meter's delivered series.
 
     Only a paired exact-name group carries export. The sibling must be another
-    series whose usable readings are all nonpositive with at least one negative.
-    No such sibling, or more than one, leaves export unknown: an all-zero series
-    has no sign evidence, and choosing between duplicates would be a guess.
+    series whose usable readings are all nonpositive with at least one negative,
+    counting only points with a valid date (daily) or hour start (hourly): a
+    negative the parser would drop cannot turn the sibling's zeros into known
+    export. No such sibling, or more than one, leaves export unknown: an all-zero
+    series has no sign evidence, and choosing between duplicates would be a guess.
     """
     if delivered is None or len(candidates) < 2:
         return None
     signed = [
         series
         for series in candidates
-        if series is not delivered and _is_signed_export_values(_series_numeric_values(series))
+        if series is not delivered
+        and _is_signed_export_values(_series_numeric_values(series, is_valid_point))
     ]
     return signed[0] if len(signed) == 1 else None
 
@@ -290,13 +336,14 @@ def _flip_export_point(point: Any) -> Any:
 def _group_and_select_series_pairs(
     validated_series: list[tuple[str, str, dict[str, Any]]],
     *,
+    is_valid_point: Callable[[dict[str, Any]], bool],
     scope: str = "",
 ) -> list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None]]:
     """Group meter series by ID and choose (delivered, export) per meter."""
     return [
-        (meter_id, name, delivered, _select_return_series(candidates, delivered))
+        (meter_id, name, delivered, _select_return_series(candidates, delivered, is_valid_point))
         for meter_id, name, delivered, candidates in _group_meter_series(
-            validated_series, scope=scope
+            validated_series, is_valid_point=is_valid_point, scope=scope
         )
     ]
 
@@ -306,11 +353,15 @@ def _group_and_select_delivered_series(
     *,
     scope: str = "",
 ) -> list[tuple[str, str, dict[str, Any] | None]]:
-    """Group validated meter series by meter ID and choose the delivered series per meter."""
+    """Group hourly meter series by meter ID and choose the delivered series per meter.
+
+    The hourly chart parser is the only caller, so sign evidence comes from points
+    whose ``x`` is a valid hour start.
+    """
     return [
         (meter_id, name, delivered)
         for meter_id, name, delivered, _candidates in _group_meter_series(
-            validated_series, scope=scope
+            validated_series, is_valid_point=_is_hourly_point, scope=scope
         )
     ]
 
@@ -318,6 +369,7 @@ def _group_and_select_delivered_series(
 def _group_meter_series(
     validated_series: list[tuple[str, str, dict[str, Any]]],
     *,
+    is_valid_point: Callable[[dict[str, Any]], bool],
     scope: str = "",
 ) -> list[tuple[str, str, dict[str, Any] | None, list[dict[str, Any]]]]:
     """Group meter series by ID (first name wins) with the delivered pick per meter."""
@@ -339,7 +391,14 @@ def _group_meter_series(
                 meter_id,
                 len(candidates),
             )
-        selected.append((meter_id, first_name, _select_delivered_series(candidates), candidates))
+        selected.append(
+            (
+                meter_id,
+                first_name,
+                _select_delivered_series(candidates, is_valid_point),
+                candidates,
+            )
+        )
     return selected
 
 
@@ -3158,7 +3217,7 @@ class PsegClient:
 
             per_meter: dict[str, dict[datetime, dict[str, Any]]] = {}
             for meter_id, name, _delivered, returned in _group_and_select_series_pairs(
-                validated, scope="hourly export "
+                validated, is_valid_point=_is_hourly_point, scope="hourly export "
             ):
                 if returned is None:
                     continue
@@ -3296,7 +3355,7 @@ class PsegClient:
 
         export_days: dict[str, dict[str, float | None]] = {}
         for meter_id, name, selected, returned in _group_and_select_series_pairs(
-            validated_series
+            validated_series, is_valid_point=_is_daily_point
         ):
             meter_ids.append(meter_id)
             if selected is None:

@@ -421,3 +421,54 @@ def test_backfill_export_only_chunk_is_not_a_trusted_read() -> None:
         90,
     )
     assert records == []
+
+
+def test_invalid_date_negative_is_not_daily_export_sign_evidence() -> None:
+    """A valid zero is published only from a series with valid-dated export."""
+    delivered = _daily(NAME, {"10/20/2026": 4.0, "10/21/2026": 5.0})
+    sibling = _daily(NAME, {"10/21/2026": 0.0})
+    sibling["data"].append({"x": 1, "y": -3.0, "hs": {"start": "13/45/2026"}})
+    client = PsegClient(price_per_kwh=0.2)
+
+    parsed = client._parse_chart_data(_payload(delivered, sibling))
+
+    assert parsed["history_14d"] == client._parse_chart_data(_payload(delivered))["history_14d"]
+    assert all("return_kwh" not in record for record in parsed["history_14d"])
+
+
+def test_off_hour_negative_is_not_hourly_export_sign_evidence() -> None:
+    sibling = _hourly(NAME, dict.fromkeys(range(24), 0.0))
+    half_past = _hour(DAY, 12, -1.0)
+    half_past["x"] += 30 * 60 * 1000
+    sibling["data"].append(half_past)
+
+    result, _ = _poll(_solar_daily(), _payload(_hourly(NAME, _delivered_hours()), sibling))
+
+    assert "return_hourly_records" not in result
+    assert [r["kwh"] for r in result["hourly_records"]] == [0.5] * 24
+    assert result["history_14d"][0]["return_kwh"] == 6.0
+
+
+def test_invalid_date_reading_is_not_daily_delivered_sign_evidence() -> None:
+    zeros = _daily(NAME, {"10/20/2026": 0.0})
+    zeros["data"].append({"x": 1, "y": 5.0, "hs": {"start": "13/45/2026"}})
+
+    parsed = PsegClient(price_per_kwh=0.2)._parse_chart_data(
+        _payload(zeros, _daily(NAME, {"10/20/2026": 4.0}))
+    )
+
+    assert parsed["history_14d"] == [{"date": "2026-10-20", "kwh": 4.0, "cost": 0.8}]
+
+
+def test_off_hour_reading_is_not_hourly_delivered_sign_evidence() -> None:
+    zeros = _hourly(NAME, dict.fromkeys(range(24), 0.0))
+    half_past = _hour(DAY, 12, 5.0)
+    half_past["x"] += 30 * 60 * 1000
+    zeros["data"].append(half_past)
+
+    result, _ = _poll(
+        _payload(_daily(NAME, {"10/20/2026": 12.0})),
+        _payload(zeros, _hourly(NAME, _delivered_hours())),
+    )
+
+    assert [r["kwh"] for r in result["hourly_records"]] == [0.5] * 24
