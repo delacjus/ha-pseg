@@ -2,13 +2,14 @@
 
 Five-field rows use the P1 mutation engine unchanged. COVERAGE records the real
 writer function, physical assertion and preserved legacy/independent crosswalk.
-The focused detectors live in fault_cases (the only permitted detector addition).
+Focused detectors exercise the real recorder and journal.
 """
 
 F = "tests/stats_suite/fault_cases.py::"
 P = "tests/stats_suite/test_fault_points.py::"
 R = "tests/stats_suite/test_reference_model.py::"
 S = "tests/stats_suite/test_store_schema.py::"
+G = "tests/stats_suite/test_return_recorder.py::"
 L = "tests/test_statistics_recorder.py::"
 INDEPENDENT = "tests/independent/hourly_r5/test_independent_hourly_guards.py::"
 
@@ -117,6 +118,14 @@ MUTATIONS = [
         "    except ValueError:",
         F + "test_writer_partial_sql_failure_and_cold_replay[fall25]",
     ),
+    (
+        "w14-rechain-through-unreplaceable-gross-rows", "coordinator.py",
+        "        frozen = unreplaceable_days(existing_consumption, replaced_starts) | unreplaceable_days(\n"
+        "            existing_cost, replaced_starts\n"
+        "        )",
+        "        frozen = set()",
+        G + "test_unreplaceable_gross_row_preserves_prefix_and_allows_next_import[cost-daily]",
+    ),
 ]
 
 # Each tuple: production function, physical effect/assertion, related old node.
@@ -172,6 +181,11 @@ COVERAGE = {
     "w13-reparse-canonical-replay-start": (
         "_journal_start", "cold DB retains all 25 canonical UTC starts",
         P + "test_canonical_aware_25_hour_recovery_no_reparsing",
+    ),
+    "w14-rechain-through-unreplaceable-gross-rows": (
+        "PsegDataUpdateCoordinator._async_record_statistics_locked",
+        "real DB preserves both gross series through the anomalous day and chains the suffix",
+        L + "test_partial_backfill_rechains_newer_rows",
     ),
 }
 

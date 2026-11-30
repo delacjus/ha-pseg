@@ -238,6 +238,7 @@ back up the recorder and scope the procedure to the compensation statistic ID.
 | `open_day` | Today's New York day is still open | Expected; it promotes on a later poll after midnight. |
 | `no_daily_total` | No independent daily total was available | Safe fallback; the hourly rows are not authoritative alone. |
 | `rejected before any statistics were written` | A daily total contradicts a promoted day | Nothing was written. Wait for a complete hourly poll, or use the kill switch and a backup. Do not hand-edit statistics. |
+| `PSE&G gross statistics: ... stored rows that cannot be replaced` | The recorder holds a start outside the New York hourly grid or a missing state that the import cannot fill | Consumption and estimated cost through the affected day stay as stored. Later days can still import. |
 | `Recorder did not commit ...` | The commit barrier timed out | The journal stays pending. Check recorder health; the next poll retries. If it repeats, disable imports. |
 | `Conflicting daily readings from the portal ...` | The portal returned two different totals for one meter and day | Nothing was written. Wait for the portal to settle; see "Conflicting daily readings" below. |
 | `hourly` shows 23 or 25 rows | A DST day | Expected: 23 hours in spring, 25 in fall, always at New York midnights. |

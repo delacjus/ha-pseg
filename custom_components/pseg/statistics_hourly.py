@@ -16,7 +16,7 @@ statistics can never disagree about whether a day is trustworthy.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 import math
@@ -444,14 +444,14 @@ def detect_hourly_days(
 
 def unreplaceable_days(
     rows: Sequence[tuple[datetime, float | None]],
+    replaced_starts: Set[datetime] = frozenset(),
 ) -> set[date]:
-    """Return New York days holding stored rows that no replacement can overwrite.
+    """Return New York days holding stored rows the planned write cannot verify.
 
-    HA upserts by exact start and accepts only UTC hour starts from an external
-    source, so a stored start off its day's hourly grid survives beside any
-    hourly or daily replacement and cannot be re-sent when later rows are
-    re-chained. A row without a state never reads back for verification. Either
-    makes every mutation that touches or re-chains that day unverifiable.
+    HA upserts by exact start, so a stored start off its day's hourly grid
+    survives beside any replacement and cannot be re-sent when later rows are
+    re-chained. A stored row without a state also prevents verification unless
+    the planned write supplies a state at that exact start.
     """
     grids: dict[date, set[datetime]] = {}
     days: set[date] = set()
@@ -462,7 +462,7 @@ def unreplaceable_days(
         grid = grids.get(day)
         if grid is None:
             grid = grids[day] = set(expected_hour_starts(day))
-        if start not in grid or state is None:
+        if start not in grid or (state is None and start not in replaced_starts):
             days.add(day)
     return days
 

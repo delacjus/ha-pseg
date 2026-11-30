@@ -15,12 +15,28 @@ from custom_components.pseg.statistics_hourly import (
     ny_wall_ms_to_utc,
     parse_date_only_label,
     promotion_tolerance,
+    unreplaceable_days,
     validate_hourly_day,
     validate_hourly_days,
     values_close,
 )
 
 NOW = datetime(2026, 10, 22, 12, 0, tzinfo=UTC)
+
+
+def test_unreplaceable_rows_require_an_exact_replacement_for_missing_states() -> None:
+    first = date(2026, 10, 19)
+    second = date(2026, 10, 20)
+    third = date(2026, 10, 21)
+    midnight = ny_midnight_utc(first)
+    unaligned = ny_midnight_utc(second) + timedelta(minutes=30)
+    later = ny_midnight_utc(third) + timedelta(hours=1)
+    rows = [(midnight, None), (unaligned, 1.0), (later, None)]
+
+    assert unreplaceable_days(rows, {midnight, unaligned, ny_midnight_utc(third)}) == {
+        second, third
+    }
+    assert unreplaceable_days(rows, {midnight, later}) == {second}
 
 
 def _points(

@@ -18,7 +18,7 @@ def test_writer_catalog_preimages_and_function_ownership():
     """Every independently labelled fault changes compilable real writer code."""
     rows = load_table(CATALOG)
     coverage = runpy.run_path(str(CATALOG))["COVERAGE"]
-    assert len(rows) == len(coverage) == 13
+    assert len(rows) == len(coverage) == 14
     assert {row["label"] for row in rows} == set(coverage)
     assert len({(row["filename"], row["befores"], row["afters"]) for row in rows}) == len(rows)
     for row in rows:
