@@ -204,12 +204,123 @@ def _select_delivered_series(candidates: list[dict[str, Any]]) -> dict[str, Any]
     return None
 
 
+def _select_return_series(
+    candidates: list[dict[str, Any]], delivered: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Select the export (received) sibling of one meter's delivered series.
+
+    Only a paired exact-name group carries export. The sibling must be another
+    series whose usable readings are all nonpositive with at least one negative.
+    No such sibling, or more than one, leaves export unknown: an all-zero series
+    has no sign evidence, and choosing between duplicates would be a guess.
+    """
+    if delivered is None or len(candidates) < 2:
+        return None
+    signed = [
+        series
+        for series in candidates
+        if series is not delivered and _is_signed_export_values(_series_numeric_values(series))
+    ]
+    return signed[0] if len(signed) == 1 else None
+
+
+def _daily_export_points(series: dict[str, Any]) -> dict[str, float | None]:
+    """Return one meter's positive export kWh per portal day.
+
+    Accepted readings are negated, so an explicit zero from a proven export series
+    stays a known zero. Unusable readings and invalid dates are skipped; a
+    conflicting repeat for the same day marks that day unknown (None) instead of
+    failing the chart, because export is optional.
+    """
+    days: dict[str, float | None] = {}
+    raw_points = series.get("data")
+    for pt in raw_points if isinstance(raw_points, list) else ():
+        if not isinstance(pt, dict):
+            continue
+        hs = pt.get("hs")
+        start_str = hs.get("start") if isinstance(hs, dict) else None
+        try:
+            date_iso = datetime.strptime(start_str, "%m/%d/%Y").strftime("%Y-%m-%d")
+        except TypeError, ValueError:
+            continue
+        value = _finite_reading(pt.get("y"))
+        if value is None or value > 0:
+            continue
+        exported = 0.0 - value
+        if date_iso in days and days[date_iso] != exported:
+            days[date_iso] = None
+            continue
+        days[date_iso] = exported
+    return days
+
+
+def _account_daily_return(
+    contributors: Iterable[str],
+    export_days: dict[str, dict[str, float | None]],
+    date_iso: str,
+) -> float | None:
+    """Sum export once per delivering meter, or None when any meter's leg is unknown.
+
+    Only meters with validated delivered readings for the day count. A meter that
+    delivered but has no observed export for that day leaves the account total
+    unknown instead of counting its export as zero.
+    """
+    meters = list(contributors)
+    if not meters:
+        return None
+    total = 0.0
+    for meter_id in meters:
+        value = export_days.get(meter_id, {}).get(date_iso)
+        if value is None:
+            return None
+        total += value
+    return round(total, 2)
+
+
+def _flip_export_point(point: Any) -> Any:
+    """Return an export point with its usable reading negated (others unchanged)."""
+    if not isinstance(point, dict):
+        return point
+    value = _finite_reading(point.get("y"))
+    if value is None:
+        return point
+    return {**point, "y": 0.0 - value}
+
+
+def _group_and_select_series_pairs(
+    validated_series: list[tuple[str, str, dict[str, Any]]],
+    *,
+    scope: str = "",
+) -> list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None]]:
+    """Group meter series by ID and choose (delivered, export) per meter."""
+    return [
+        (meter_id, name, delivered, _select_return_series(candidates, delivered))
+        for meter_id, name, delivered, candidates in _group_meter_series(
+            validated_series, scope=scope
+        )
+    ]
+
+
 def _group_and_select_delivered_series(
     validated_series: list[tuple[str, str, dict[str, Any]]],
     *,
     scope: str = "",
 ) -> list[tuple[str, str, dict[str, Any] | None]]:
     """Group validated meter series by meter ID and choose the delivered series per meter."""
+    return [
+        (meter_id, name, delivered)
+        for meter_id, name, delivered, _candidates in _group_meter_series(
+            validated_series, scope=scope
+        )
+    ]
+
+
+def _group_meter_series(
+    validated_series: list[tuple[str, str, dict[str, Any]]],
+    *,
+    scope: str = "",
+) -> list[tuple[str, str, dict[str, Any] | None, list[dict[str, Any]]]]:
+    """Group meter series by ID (first name wins) with the delivered pick per meter."""
     groups: dict[str, tuple[str, list[dict[str, Any]]]] = {}
     for meter_id, name, series in validated_series:
         if meter_id not in groups:
@@ -219,7 +330,7 @@ def _group_and_select_delivered_series(
         else:
             _LOGGER.debug("Skipping duplicate %smeter series for %s", scope, meter_id)
 
-    selected: list[tuple[str, str, dict[str, Any] | None]] = []
+    selected: list[tuple[str, str, dict[str, Any] | None, list[dict[str, Any]]]] = []
     for meter_id, (first_name, candidates) in groups.items():
         if len(candidates) > 1:
             _LOGGER.debug(
@@ -228,7 +339,7 @@ def _group_and_select_delivered_series(
                 meter_id,
                 len(candidates),
             )
-        selected.append((meter_id, first_name, _select_delivered_series(candidates)))
+        selected.append((meter_id, first_name, _select_delivered_series(candidates), candidates))
     return selected
 
 
@@ -2331,6 +2442,9 @@ class PsegClient:
                 self._restore_cookie_leg(hourly_leg)
             else:
                 self._note_confirmed_generation()
+            # Optional export hours ride on the accepted delivered hours only; this
+            # parse never raises, so it cannot cost the poll its delivered leg.
+            hourly.update(self._parse_hourly_return(hourly_payload, hourly["hourly_records"]))
 
         daily_totals: dict[date, float] = {}
         for record in daily_records:
@@ -2370,6 +2484,15 @@ class PsegClient:
             merged.extend(value for value in hourly_contributors if value not in merged)
             result["contributing_meter_ids"] = merged
             result["meter_ids"] = merged
+        if "return_hourly_records" in result:
+            # Export hours need delivered hourly identity (above) plus a trusted
+            # daily export total from the same meters for their day. An untrusted
+            # daily read has no daily_records, so it pairs nothing.
+            paired = self._pair_return_hours_with_daily(
+                result["return_hourly_records"], daily_records
+            )
+            result["return_hourly_records"] = paired
+            result["return_hourly_granularity"] = self._hourly_granularity(paired)
         result["hourly_complete_days"] = len(complete)
         result["hourly_incomplete_days"] = sum(1 for check in closed if not check.complete)
         if complete and len(complete) >= len(closed):
@@ -3008,6 +3131,117 @@ class PsegClient:
             "payload_anomalies": _series_shape_anomalies(series_list),
         }
 
+    def _parse_hourly_return(
+        self,
+        data: dict[str, Any],
+        delivered_records: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Parse export hours paired with delivered hourly provenance; never raises.
+
+        Runs after :meth:`_parse_hourly_chart` accepted the same payload, so the
+        meter containers are already validated. Each meter's export sibling is
+        sign-flipped and parsed by the delivered parser, so every point meets the
+        same x, DST, label and interval rules. An hour is known only when every
+        meter that delivered in it also reported export for it; otherwise it is
+        unknown, never zero. Returns ``{}`` when no meter carries export.
+        """
+        try:
+            series_list = data["Data"]["series"]
+            validated: list[tuple[str, str, dict[str, Any]]] = []
+            for series in series_list:
+                if not isinstance(series, dict):
+                    continue
+                name = str(series.get("name") or "")
+                meter = _METER_SERIES.match(name)
+                if meter and isinstance(series.get("data"), list):
+                    validated.append((meter.group(1), name, series))
+
+            per_meter: dict[str, dict[datetime, dict[str, Any]]] = {}
+            for meter_id, name, _delivered, returned in _group_and_select_series_pairs(
+                validated, scope="hourly export "
+            ):
+                if returned is None:
+                    continue
+                flipped = {
+                    "name": name,
+                    "data": [_flip_export_point(point) for point in returned["data"]],
+                }
+                parsed = self._parse_hourly_chart({"Data": {"series": [flipped]}})
+                per_meter[meter_id] = {
+                    record["start"]: record for record in parsed["hourly_records"]
+                }
+        except Exception as err:  # noqa: BLE001 - export is optional, delivered is not
+            _LOGGER.debug("Hourly export unavailable: %s", type(err).__name__)
+            return {}
+        if not per_meter:
+            return {}
+
+        records: list[dict[str, Any]] = []
+        for delivered in delivered_records:
+            start = delivered.get("start")
+            meters = _record_contributing_meters(delivered)
+            if not meters or any(start not in per_meter.get(m, {}) for m in meters):
+                continue
+            parts = [per_meter[m][start] for m in meters]
+            label_checks = [part.get("label_ok") for part in parts]
+            records.append(
+                _MeterRecord(
+                    {
+                        "start": start,
+                        "kwh": round(sum(part["kwh"] for part in parts), STATISTICS_PRECISION),
+                        "label": parts[0].get("label"),
+                        "label_ok": (
+                            False
+                            if any(check is False for check in label_checks)
+                            else True
+                            if any(check is True for check in label_checks)
+                            else None
+                        ),
+                        "interval_ok": all(part.get("interval_ok") is True for part in parts),
+                        "interval_reason": next(
+                            (
+                                part.get("interval_reason")
+                                for part in parts
+                                if part.get("interval_ok") is not True
+                            ),
+                            None,
+                        ),
+                    },
+                    contributing_meter_ids=meters,
+                )
+            )
+        return {
+            "return_hourly_records": records,
+            "return_hourly_granularity": self._hourly_granularity(records),
+        }
+
+    @staticmethod
+    def _pair_return_hours_with_daily(
+        return_records: list[dict[str, Any]],
+        daily_records: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Keep export hours only for days with trusted daily export from the same meters.
+
+        Hourly export may refine a day only when the authoritative daily read
+        proved export for that day and the hourly contributors cover exactly the
+        meters behind that daily total.
+        """
+        daily_meters: dict[date, set[str]] = {}
+        for record in daily_records:
+            day = _parse_iso_day(record.get("date"))
+            if day is not None and "return_kwh" in record:
+                daily_meters[day] = set(_record_contributing_meters(record))
+        by_day: dict[date, list[dict[str, Any]]] = {}
+        for record in return_records:
+            by_day.setdefault(ny_day_of(record["start"]), []).append(record)
+        kept: list[dict[str, Any]] = []
+        for day, records in sorted(by_day.items()):
+            expected = daily_meters.get(day)
+            seen = {meter for record in records for meter in _record_contributing_meters(record)}
+            if expected and seen == expected:
+                kept.extend(records)
+        return kept
+
     @staticmethod
     def _hourly_granularity(records: list[dict[str, Any]]) -> str:
         """Report whether the payload is hourly, daily, mixed or unusable.
@@ -3060,10 +3294,15 @@ class PsegClient:
                 raise PsegTransientError("Malformed meter data series from chart data")
             validated_series.append((match.group(1), name, s))
 
-        for meter_id, name, selected in _group_and_select_delivered_series(validated_series):
+        export_days: dict[str, dict[str, float | None]] = {}
+        for meter_id, name, selected, returned in _group_and_select_series_pairs(
+            validated_series
+        ):
             meter_ids.append(meter_id)
             if selected is None:
                 continue
+            if returned is not None:
+                export_days[meter_id] = _daily_export_points(returned)
             raw_points = selected.get("data")
             # Daily data has one reading per meter and local date. Repeated
             # points must not inflate totals; conflicting repeats cannot safely
@@ -3109,16 +3348,22 @@ class PsegClient:
         records: list[dict[str, Any]] = []
         for date_iso in sorted(totals):
             kwh = round(totals[date_iso], 2)
-            records.append(
-                _MeterRecord(
-                    {
-                        "date": date_iso,
-                        "kwh": kwh,
-                        "cost": round(kwh * self.price_per_kwh, 2),
-                    },
-                    contributing_meter_ids=day_meters.get(date_iso, ()),
-                )
+            record = _MeterRecord(
+                {
+                    "date": date_iso,
+                    "kwh": kwh,
+                    "cost": round(kwh * self.price_per_kwh, 2),
+                },
+                contributing_meter_ids=day_meters.get(date_iso, ()),
             )
+            # Export is optional and separate: it never changes kwh, cost or the
+            # contributing meters, and stays absent when it is not proven.
+            return_kwh = _account_daily_return(
+                day_meters.get(date_iso, ()), export_days, date_iso
+            )
+            if return_kwh is not None:
+                record["return_kwh"] = return_kwh
+            records.append(record)
         return records, active_name, meter_ids
 
     def _parse_chart_data(self, data: dict[str, Any]) -> dict[str, Any]:

@@ -2906,7 +2906,7 @@ def _solar_hourly_point(day: date, hour: int, y: object) -> dict[str, object]:
 def test_solar_delivered_selection_both_orders_poll_hourly_and_backfill(
     negative_first: bool,
 ) -> None:
-    """Net-metered solar pair picks delivered series in either order without return outputs."""
+    """Net-metered solar pair picks delivered series in either order; export stays separate."""
     day_str = "10/20/2026"
     day_obj = date(2026, 10, 20)
     delivered_daily = _meter(
@@ -2972,14 +2972,16 @@ def test_solar_delivered_selection_both_orders_poll_hourly_and_backfill(
     assert polled["identity_confirmed"] is True
     assert polled["latest_kwh"] == 4.25
     assert polled["latest_cost"] == 0.85
-    assert polled["history_14d"] == [{"date": "2026-10-20", "kwh": 4.25, "cost": 0.85}]
+    assert polled["history_14d"] == [
+        {"date": "2026-10-20", "kwh": 4.25, "cost": 0.85, "return_kwh": 2.5}
+    ]
     assert polled["meter_ids"] == ["12345"]
     assert polled["contributing_meter_ids"] == ["12345"]
     assert [r["kwh"] for r in polled["hourly_records"]] == [1.25, 3.0]
     assert polled["hourly_invalid_points"] == 0
-    assert "return_kwh" not in polled["history_14d"][0]
-    assert "return_hourly_records" not in polled
-    assert backfilled == [{"date": "2026-10-20", "kwh": 4.25, "cost": 0.85}]
+    # Export (B1) is carried beside the delivered records, never inside them.
+    assert [r["kwh"] for r in polled["return_hourly_records"]] == [0.0, 2.5]
+    assert backfilled == [{"date": "2026-10-20", "kwh": 4.25, "cost": 0.85, "return_kwh": 2.5}]
     assert [list(r.contributing_meter_ids) for r in backfilled] == [["12345"]]
 
 
@@ -3028,7 +3030,9 @@ def test_solar_zero_delivered_plus_signed_export(export_first: bool) -> None:
     hourly_parsed = client._parse_hourly_chart(
         {"Data": {"series": [export_hourly, zero_hourly] if export_first else [zero_hourly, export_hourly]}}
     )
-    assert daily_parsed["history_14d"] == [{"date": "2026-10-20", "kwh": 0.0, "cost": 0.0}]
+    assert daily_parsed["history_14d"] == [
+        {"date": "2026-10-20", "kwh": 0.0, "cost": 0.0, "return_kwh": 2.5}
+    ]
     assert daily_parsed["contributing_meter_ids"] == ["111"]
     assert [r["kwh"] for r in hourly_parsed["hourly_records"]] == [0.0]
     assert hourly_parsed["hourly_invalid_points"] == 0
@@ -3091,7 +3095,9 @@ def test_solar_mixed_signs_and_invalid_numeric_follow_legacy_handling() -> None:
         }
     }
     daily_parsed = client._parse_chart_data(daily_payload)
-    assert daily_parsed["history_14d"] == [{"date": "2026-10-20", "kwh": 2.5, "cost": 0.5}]
+    assert daily_parsed["history_14d"] == [
+        {"date": "2026-10-20", "kwh": 2.5, "cost": 0.5, "return_kwh": 3.0}
+    ]
 
     # Mixed series paired with export keeps legacy hourly negative rejection for the mixed series only.
     hourly_payload = {
@@ -3269,9 +3275,9 @@ def test_solar_meter_replacement_aggregates_delivered_across_meters() -> None:
     daily_parsed = client._parse_chart_data(daily_payload)
     hourly_parsed = client._parse_hourly_chart(hourly_payload)
     assert daily_parsed["history_14d"] == [
-        {"date": "2026-10-19", "kwh": 3.0, "cost": 0.6},
-        {"date": "2026-10-20", "kwh": 10.0, "cost": 2.0},
-        {"date": "2026-10-21", "kwh": 8.0, "cost": 1.6},
+        {"date": "2026-10-19", "kwh": 3.0, "cost": 0.6, "return_kwh": 1.0},
+        {"date": "2026-10-20", "kwh": 10.0, "cost": 2.0, "return_kwh": 3.0},
+        {"date": "2026-10-21", "kwh": 8.0, "cost": 1.6, "return_kwh": 3.0},
     ]
     assert daily_parsed["contributing_meter_ids"] == ["111", "222"]
     assert daily_parsed["meter"] == "Meter #222 (RS)"

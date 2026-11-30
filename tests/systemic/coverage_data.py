@@ -660,6 +660,10 @@ BASELINE_FAST = {
         17,
         "450e7184e7e4f4d6eef040cec966b578f85dbe5191dac0cecf240ac69bc9d831",
     ),
+    "tests/test_solar_return.py": (
+        20,
+        "5d9b1263346637a667db0e1607d5ed039eab8aa3b5e063e86025d2d5bb9f0d01",
+    ),
     "tests/test_statistics.py": (
         6,
         "22ff641501a44de254d0c7a4874daa0542e7dfdb017d31db0a23eff0c5bde3d7",
@@ -771,6 +775,7 @@ BASELINE_MODULE_MARKS = {
     "tests/test_security_guards.py": (),
     "tests/test_service_type.py": (),
     "tests/test_session_lifecycle.py": (),
+    "tests/test_solar_return.py": (),
     "tests/test_statistics.py": (),
     "tests/test_statistics_hourly.py": (),
     "tests/test_statistics_metadata.py": (),
