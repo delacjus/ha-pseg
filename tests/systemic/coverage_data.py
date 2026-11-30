@@ -1177,7 +1177,7 @@ REVIEWED_ASSERTION_BODIES = {
     'tests/systemic/test_auth_systemic_catalog.py::test_hourly_stage_cookie_is_rolled_back_when_data_fails':
         'ab21d032e3ce250a5f59f140a21fae40082c49a952df85970ea6ace31e3d8e84',
     'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome':
-        '742d0282144f29164038688a1419acfa5e816c57d50e6010f8569a1eb6deb0a5',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     'tests/systemic/test_auth_systemic_catalog.py::test_login_json_security_step_is_latched_and_durable':
         '2a3f310576998506b12649151058831df4c8f4296ca8c75d59b1a3d1a8ca1569',
     'tests/systemic/test_auth_systemic_catalog.py::test_old_checkpoint_cannot_overwrite_human_successor':
@@ -1329,11 +1329,11 @@ SYSTEMIC_AUTH_DETECTORS = {
     ),
     '10-cooldown-is-transient': (
         'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome[cooldown]',
-        '742d0282144f29164038688a1419acfa5e816c57d50e6010f8569a1eb6deb0a5',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     ),
     '11-uncertain-fails-closed': (
         'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome[uncertain]',
-        '742d0282144f29164038688a1419acfa5e816c57d50e6010f8569a1eb6deb0a5',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     ),
     '12-confirmed-generation': (
         'tests/systemic/test_auth_systemic_catalog.py::test_confirmed_remember_slide_is_not_a_second_renewal_generation[host]',
@@ -1381,7 +1381,7 @@ SYSTEMIC_AUTH_DETECTORS = {
     ),
     '22-exhausted-no-password-fallback': (
         'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome[exhausted]',
-        '742d0282144f29164038688a1419acfa5e816c57d50e6010f8569a1eb6deb0a5',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     ),
     '23-optional-hourly-jar-quarantine': (
         'tests/systemic/test_auth_systemic_catalog.py::test_focused_chart_response_contract[hourly-empty]',

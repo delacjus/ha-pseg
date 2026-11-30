@@ -620,7 +620,17 @@ async def run_selfcheck_case(
                     entry_data=snap.entry_data,
                     persisted_jar=snap.persisted_jar,
                     renewal_admission=snap.renewal_admission,
-                    flows=(MappingProxyType({"flow_id": "synth_reauth"}),),
+                    flows=(
+                        MappingProxyType(
+                            {
+                                "flow_id": "synth_reauth",
+                                "handler": "pseg",
+                                "context": MappingProxyType(
+                                    {"source": "reauth", "entry_id": driver.entry.entry_id}
+                                ),
+                            }
+                        ),
+                    ),
                     issues=(),
                     sensors=snap.sensors,
                     rows=snap.rows,
