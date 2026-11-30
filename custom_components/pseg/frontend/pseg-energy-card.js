@@ -8,6 +8,102 @@ function escapeHtml(str) {
     .replace(/'/g, "&#039;");
 }
 
+// An optional export reading: a finite, nonnegative number (an observed zero
+// included), or null when the field is absent or unusable.
+function observedAmount(value) {
+  let number = NaN;
+  if (typeof value === "number") {
+    number = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    number = Number(value);
+  }
+  return Number.isFinite(number) && number >= 0 ? number : null;
+}
+
+const SOLAR_STYLES = `
+        .chart-row.solar-chart {
+          height: 76px;
+        }
+        .solar-track {
+          align-items: stretch;
+        }
+        .solar-zero {
+          position: absolute;
+          left: 0;
+          right: 0;
+          top: 50%;
+          height: 1px;
+          background: rgba(255, 255, 255, 0.25);
+        }
+        .bar-up,
+        .bar-down,
+        .net-unknown {
+          position: absolute;
+          left: 50%;
+          transform: translateX(-50%);
+          width: 100%;
+          max-width: 28px;
+          box-sizing: border-box;
+        }
+        .bar-up {
+          bottom: 50%;
+          border-radius: 4px 4px 0 0;
+        }
+        .bar-down {
+          top: 50%;
+          border-radius: 0 0 4px 4px;
+          background: linear-gradient(180deg, rgba(6, 182, 212, 0.55) 0%, rgba(6, 182, 212, 0.95) 100%);
+        }
+        .bar-down.export-zero {
+          height: 2px;
+          border-radius: 0;
+          background: rgba(6, 182, 212, 0.95);
+        }
+        .bar-down.export-unavailable,
+        .net-unknown {
+          background: transparent;
+          border: 1px dashed rgba(255, 255, 255, 0.30);
+        }
+        .bar-up.gross-missing {
+          background: rgba(255, 255, 255, 0.12);
+          border: 1px dashed rgba(255, 255, 255, 0.20);
+        }
+        .net-unknown {
+          top: calc(50% - 5px);
+          height: 10px;
+          border-radius: 3px;
+        }
+        .bar-col.is-latest .bar-up,
+        .bar-col.is-latest .bar-down {
+          outline: 1.5px solid rgba(255, 255, 255, 0.45);
+          outline-offset: 1px;
+        }
+        .solar-val {
+          position: absolute;
+          left: 0;
+          right: 0;
+          text-align: center;
+          font-size: 7.5px;
+          font-weight: 700;
+          color: rgba(255, 255, 255, 0.75);
+          line-height: 1;
+          pointer-events: none;
+          white-space: nowrap;
+        }
+        .solar-val-up {
+          top: 0;
+        }
+        .solar-val-down {
+          bottom: 0;
+        }
+        .solar-legend {
+          font-size: 8.5px;
+          color: rgba(255, 255, 255, 0.45);
+          margin-top: 3px;
+          text-align: right;
+          white-space: nowrap;
+        }`;
+
 /**
  * PSEG Energy Card - Ultra-Minimal Galleria Edition
  *
@@ -59,6 +155,7 @@ class PsegEnergyCard extends HTMLElement {
       connection_status_entity: null,
       show_next_update: false,
       popup_hash: null,
+      solar_view: "split",
       ...config
     };
     if (!this.shadowRoot) {
@@ -195,6 +292,131 @@ class PsegEnergyCard extends HTMLElement {
     }
   }
 
+  // Bars, header stats and legend for a history that observes solar export.
+  // Import keeps the gross estimate (kWh x rate, cost_per_kwh honoured). Export
+  // dollars come only from the day's estimated return_cost, never kWh x rate, and
+  // a missing leg is unknown: never zero, never part of a net value or average.
+  renderSolarParts(activeData, ctx) {
+    const { isDollars, rate, daysToShow, avgKwh } = ctx;
+    const view = this.config.solar_view === "net" ? "net" : "split";
+    const days = activeData.map(item => {
+      const imp = item.isMissing ? null : (isDollars ? observedAmount(item.kwh * rate) : item.kwh);
+      const exp = isDollars ? item.returnCost : item.returnKwh;
+      const net = imp === null || exp === null ? null : imp - exp;
+      return { ...item, imp, exp, net };
+    });
+
+    const floor = isDollars ? 1 : 6;
+    const magnitudes = view === "net"
+      ? days.map(d => Math.abs(d.net ?? 0))
+      : days.flatMap(d => [d.imp ?? 0, d.exp ?? 0]);
+    const scale = Math.max(...magnitudes, floor);
+    const half = (value) => (value > 0 ? Math.min(Math.max((value / scale) * 50, 3), 50) : 0);
+    const short = (value) => {
+      const text = Math.abs(value) < 10 ? value.toFixed(1) : `${Math.round(value)}`;
+      return text === "-0.0" || text === "-0" ? text.slice(1) : text;
+    };
+    const amount = (value, missing) => {
+      if (value === null) return missing;
+      return isDollars ? `$${value.toFixed(2)}` : `${value.toFixed(2)} kWh`;
+    };
+    const exportMissing = isDollars ? "estimate unavailable" : "unavailable";
+    const estimate = isDollars ? " (estimated)" : "";
+    const unit = isDollars ? "est $" : "kWh";
+
+    const barsHtml = days.map((d, idx) => {
+      const isLatest = idx === days.length - 1 && d.hasRecord;
+      const dParts = d.date.split("-");
+      const dateText = dParts.length === 3 ? `${parseInt(dParts[1])}/${parseInt(dParts[2])}` : d.date;
+      let title;
+      let inner;
+      if (!d.hasRecord) {
+        title = `${d.date}: No Data`;
+        inner = `<div class="bar-up gross-missing" style="height: 4%;"></div>`;
+      } else if (view === "net") {
+        const missingLeg = d.imp === null && d.exp === null
+          ? "import and export"
+          : d.imp === null ? "import" : "export";
+        title = `${d.date}: Net ${amount(d.net, `unknown (${missingLeg} unavailable)`)}${estimate}`;
+        if (d.net === null) {
+          inner = `<div class="net-unknown"></div><span class="solar-val solar-val-up">?</span>`;
+        } else if (d.net >= 0) {
+          inner = `${d.net > 0 ? `<div class="bar-up net-pos" style="height: ${half(d.net)}%; background: ${this.getBarColor(d.kwh - (d.returnKwh || 0), avgKwh)};"></div>` : ""}<span class="solar-val solar-val-up">${escapeHtml(short(d.net))}</span>`;
+        } else {
+          inner = `<div class="bar-down net-neg" style="height: ${half(-d.net)}%;"></div><span class="solar-val solar-val-down">${escapeHtml(short(d.net))}</span>`;
+        }
+      } else {
+        title = `${d.date}: In ${amount(d.imp, "unavailable")} • Out ${amount(d.exp, exportMissing)} • Net ${amount(d.net, "unknown")}${estimate}`;
+        let up = "";
+        if (d.imp === null) {
+          up = `<div class="bar-up gross-missing" style="height: 4%;"></div>`;
+        } else if (d.imp > 0) {
+          up = `<div class="bar-up" style="height: ${half(d.imp)}%; background: ${this.getBarColor(d.kwh, avgKwh)};"></div>`;
+        }
+        let down;
+        if (d.exp === null) {
+          down = `<div class="bar-down export-unavailable" style="height: 8%;"></div><span class="solar-val solar-val-down">-</span>`;
+        } else if (d.exp > 0) {
+          down = `<div class="bar-down" style="height: ${half(d.exp)}%;"></div><span class="solar-val solar-val-down">${escapeHtml(short(d.exp))}</span>`;
+        } else {
+          down = `<div class="bar-down export-zero"></div><span class="solar-val solar-val-down">0</span>`;
+        }
+        inner = `${up}<span class="solar-val solar-val-up">${d.imp === null ? "-" : escapeHtml(short(d.imp))}</span>${down}`;
+      }
+      return `
+        <div class="bar-col solar-col ${isLatest ? 'is-latest' : ''} ${!d.hasRecord ? 'is-missing' : ''}" title="${escapeHtml(title)}">
+          <div class="bar-track solar-track">
+            <div class="solar-zero"></div>
+            ${inner}
+          </div>
+          <span class="bar-date">${escapeHtml(dateText)}</span>
+        </div>
+      `;
+    }).join("");
+
+    const stat = (label, value, extra = "", title = "") => `
+            <div class="stat-item"${title ? ` title="${escapeHtml(title)}"` : ""}>
+              <span class="stat-label">${escapeHtml(label)}</span>
+              <div class="stat-val-row">
+                <span class="stat-val">${escapeHtml(value)}</span>${extra}
+              </div>
+            </div>`;
+    const present = days.filter(d => d.hasRecord);
+    const latest = present[present.length - 1];
+    const rateStat = stat("Rate", ctx.rateDisplay, "", "Import rate used for import estimates");
+    let metricsHtml;
+    let legend;
+    if (view === "net") {
+      const known = days.filter(d => d.net !== null);
+      const avgNet = known.length ? known.reduce((acc, d) => acc + d.net, 0) / known.length : null;
+      metricsHtml = [
+        stat(`Net (${unit})`, latest && latest.net !== null ? latest.net.toFixed(2) : "-", "",
+          "Import minus export for the latest day"),
+        stat(`Avg net (${daysToShow}d)`, avgNet === null ? "-" : avgNet.toFixed(2), "",
+          `Average over ${known.length} day(s) with both legs known`),
+        rateStat,
+      ].join("") + "\n          ";
+      legend = `Net = import - export · ${isDollars ? "estimated $" : "kWh"} · dashed = unavailable`;
+    } else {
+      const pill = `
+                <span class="diff-pill ${ctx.pillClass}">
+                  ${ctx.arrowSymbol}${ctx.absDiff}%
+                </span>`;
+      metricsHtml = [
+        stat(`Usage (${ctx.unitLabel})`, latest && latest.imp !== null ? ctx.latestDisplay : "-", latest && latest.imp !== null ? pill : ""),
+        stat(`Export (${unit})`, latest && latest.exp !== null ? latest.exp.toFixed(2) : "-", "",
+          isDollars ? "Estimated export compensation for the latest day" : "Returned to grid on the latest day"),
+        stat(`Avg (${daysToShow}d)`, ctx.avgDisplay),
+        stat("Proj (Cycle)", ctx.projDisplay, ctx.projDiffBadge, "Projected import for the cycle"),
+        rateStat,
+      ].join("") + "\n          ";
+      legend = `▲ Import ▼ Export · ${isDollars ? "estimated $" : "kWh"} · dashed = unavailable`;
+    }
+    const legendHtml = `
+        <div class="solar-legend">${escapeHtml(legend)}</div>`;
+    return { barsHtml, metricsHtml, legendHtml };
+  }
+
   render() {
     if (!this.shadowRoot || !this._hass || !this.config) return;
 
@@ -258,13 +480,29 @@ class PsegEnergyCard extends HTMLElement {
     const meterLast4 = fullMeterNum.length >= 4 ? fullMeterNum.slice(-4) : fullMeterNum;
     const meterText = meterLast4 ? `Meter ...${meterLast4}` : "Electric";
 
-    // Reconstruct calendar sequence to avoid missing dates (e.g. 10/10)
+    // Solar views only when the history observes export at least once (an
+    // observed zero counts); anything else keeps the existing card unchanged.
+    const solarMode = rawHistory.some(item => item && observedAmount(item.return_kwh) !== null);
+
+    // Reconstruct calendar sequence to avoid missing dates (e.g. 10/10).
     const historyMap = new Map();
     rawHistory.forEach(item => {
       if (item && item.date) {
-        historyMap.set(item.date, parseFloat(item.kwh) || 0);
+        historyMap.set(item.date, solarMode ? observedAmount(item.kwh) : (parseFloat(item.kwh) || 0));
       }
     });
+
+    const returnMap = new Map();
+    if (solarMode) {
+      rawHistory.forEach(item => {
+        if (item && item.date) {
+          const returnKwh = observedAmount(item.return_kwh);
+          // Estimated dollars belong to an observed export quantity only.
+          const returnCost = returnKwh === null ? null : observedAmount(item.return_cost);
+          returnMap.set(item.date, { returnKwh, returnCost });
+        }
+      });
+    }
 
     // Reference end date: yesterday (since meter readings are delayed by 1 day)
     const now = new Date();
@@ -288,11 +526,18 @@ class PsegEnergyCard extends HTMLElement {
       const cur = new Date(endDt.getTime() - i * 86400000);
       const iso = cur.toISOString().slice(0, 10);
       const val = historyMap.has(iso) ? historyMap.get(iso) : null;
-      activeData.push({
+      const day = {
         date: iso,
         kwh: val,
         isMissing: val === null
-      });
+      };
+      if (solarMode) {
+        const ret = returnMap.get(iso);
+        day.hasRecord = historyMap.has(iso);
+        day.returnKwh = ret?.returnKwh ?? null;
+        day.returnCost = ret?.returnCost ?? null;
+      }
+      activeData.push(day);
     }
 
     // Format As of MM/DD header date
@@ -365,9 +610,17 @@ class PsegEnergyCard extends HTMLElement {
     const unitLabel = isDollars ? "$" : "kWh";
     const rateDisplay = rate.toFixed(2);
 
+    // Solar views replace the bars and the header stats; gross semantics stay.
+    const solarParts = solarMode
+      ? this.renderSolarParts(activeData, {
+          isDollars, rate, daysToShow, avgKwh, unitLabel, latestDisplay, pillClass,
+          arrowSymbol, absDiff, avgDisplay, projDisplay, projDiffBadge, rateDisplay,
+        })
+      : null;
+
     // Build bars with reduced gap and wider fill
     const maxKwh = Math.max(...validPoints.map(d => d.kwh || 0), 6);
-    const barsHtml = activeData.map((item, idx) => {
+    const barsHtml = solarParts ? solarParts.barsHtml : activeData.map((item, idx) => {
       const kwh = item.kwh !== null ? item.kwh : 0;
       const heightPct = item.isMissing ? 4 : Math.min(Math.max((kwh / maxKwh) * 100, 16), 100);
       const isLatest = idx === activeData.length - 1 && !item.isMissing;
@@ -391,6 +644,44 @@ class PsegEnergyCard extends HTMLElement {
         </div>
       `;
     }).join("");
+
+    const metricsHtml = solarParts ? solarParts.metricsHtml : `
+            <!-- Latest + Higher/Lower Arrow Pill -->
+            <div class="stat-item">
+              <span class="stat-label">Usage (${unitLabel})</span>
+              <div class="stat-val-row">
+                <span class="stat-val">${latestDisplay}</span>
+                <span class="diff-pill ${pillClass}">
+                  ${arrowSymbol}${absDiff}%
+                </span>
+              </div>
+            </div>
+
+            <!-- Avg -->
+            <div class="stat-item">
+              <span class="stat-label">Avg (${daysToShow}d)</span>
+              <div class="stat-val-row">
+                <span class="stat-val">${avgDisplay}</span>
+              </div>
+            </div>
+
+            <!-- Projection (Cycle) -->
+            <div class="stat-item">
+              <span class="stat-label">Proj (Cycle)</span>
+              <div class="stat-val-row">
+                <span class="stat-val">${projDisplay}</span>
+                ${projDiffBadge}
+              </div>
+            </div>
+
+            <!-- Rate -->
+            <div class="stat-item">
+              <span class="stat-label">Rate</span>
+              <div class="stat-val-row">
+                <span class="stat-val">${rateDisplay}</span>
+              </div>
+            </div>
+          `;
 
     this.shadowRoot.innerHTML = `
       <style>
@@ -596,7 +887,7 @@ class PsegEnergyCard extends HTMLElement {
         .bar-col.is-latest .bar-date {
           color: #ffffff;
           font-weight: 700;
-        }
+        }${solarMode ? SOLAR_STYLES : ""}
       </style>
 
       <ha-card id="cardWrapper" title="Click for details & meter history">
@@ -639,49 +930,13 @@ class PsegEnergyCard extends HTMLElement {
             <span class="meta-meter">${escapeHtml(meterText)}${escapeHtml(nextUpdateInline)}</span>
           </div>
 
-          <div class="metrics-inline">
-            <!-- Latest + Higher/Lower Arrow Pill -->
-            <div class="stat-item">
-              <span class="stat-label">Usage (${unitLabel})</span>
-              <div class="stat-val-row">
-                <span class="stat-val">${latestDisplay}</span>
-                <span class="diff-pill ${pillClass}">
-                  ${arrowSymbol}${absDiff}%
-                </span>
-              </div>
-            </div>
-
-            <!-- Avg -->
-            <div class="stat-item">
-              <span class="stat-label">Avg (${daysToShow}d)</span>
-              <div class="stat-val-row">
-                <span class="stat-val">${avgDisplay}</span>
-              </div>
-            </div>
-
-            <!-- Projection (Cycle) -->
-            <div class="stat-item">
-              <span class="stat-label">Proj (Cycle)</span>
-              <div class="stat-val-row">
-                <span class="stat-val">${projDisplay}</span>
-                ${projDiffBadge}
-              </div>
-            </div>
-
-            <!-- Rate -->
-            <div class="stat-item">
-              <span class="stat-label">Rate</span>
-              <div class="stat-val-row">
-                <span class="stat-val">${rateDisplay}</span>
-              </div>
-            </div>
-          </div>
+          <div class="metrics-inline">${metricsHtml}</div>
         </div>
 
         <!-- Row 2: Compact Bar Chart Colored Against Avg -->
-        <div class="chart-row">
+        <div class="chart-row${solarParts ? " solar-chart" : ""}">
           ${barsHtml}
-        </div>
+        </div>${solarParts ? solarParts.legendHtml : ""}
       </ha-card>
     `;
 

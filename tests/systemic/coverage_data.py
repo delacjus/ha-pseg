@@ -648,6 +648,14 @@ BASELINE_FAST = {
         47,
         "5292242acecdfc7459df1839dc4750778612440459a745ac5a7c37fae34cad36",
     ),
+    "tests/test_return_compensation.py": (
+        40,
+        "038c5baf936eca0db24790c30fe3919361cbdaf347fb8b70f5c50497d5893119",
+    ),
+    "tests/test_return_statistics.py": (
+        15,
+        "eda273510dc1d461a30fbc2f194c0abc787e3fd8b7c19df15bcdff9e4ac4efbc",
+    ),
     "tests/test_security_guards.py": (
         4,
         "1ee83a54c2d4d9bf01243041f829576d36c1bb7f923dc64b26d59f36ebbc96a9",
@@ -660,6 +668,10 @@ BASELINE_FAST = {
         17,
         "450e7184e7e4f4d6eef040cec966b578f85dbe5191dac0cecf240ac69bc9d831",
     ),
+    "tests/test_solar_return.py": (
+        28,
+        "6f244b9c0c3bc5574d0d5a98676ae74aa88def88e561c2abb0ba2adaab256192",
+    ),
     "tests/test_statistics.py": (
         6,
         "22ff641501a44de254d0c7a4874daa0542e7dfdb017d31db0a23eff0c5bde3d7",
@@ -667,6 +679,10 @@ BASELINE_FAST = {
     "tests/test_statistics_hourly.py": (
         28,
         "4b089cd6e5c5a4e152d7953c57011859cafb1f439023caaae5417777c11b4018",
+    ),
+    "tests/test_statistics_metadata.py": (
+        52,
+        "336104022bcb4fa3fb97dfb566b4557b16f5bb63c4ad59839715269fb95fae65",
     ),
     "tests/test_statistics_recorder.py": (
         60,
@@ -716,7 +732,10 @@ BASELINE_MODULE_MARKS = {
     "tests/stats_suite/test_fault_harness.py": (),
     "tests/stats_suite/test_fault_points.py": (),
     "tests/stats_suite/test_interval_table.py": (),
+    "tests/stats_suite/test_journal_metadata_recorder.py": (),
     "tests/stats_suite/test_reference_model.py": (),
+    "tests/stats_suite/test_return_compensation_recorder.py": (),
+    "tests/stats_suite/test_return_recorder.py": (),
     "tests/stats_suite/test_store_schema.py": (),
     "tests/systemic/test_dispatch_fence.py": (),
     "tests/systemic/test_exit_checkpoint.py": (),
@@ -763,11 +782,15 @@ BASELINE_MODULE_MARKS = {
     "tests/test_release_check.py": (),
     "tests/test_release_snapshot.py": (),
     "tests/test_renewal_admission.py": (),
+    "tests/test_return_compensation.py": (),
+    "tests/test_return_statistics.py": (),
     "tests/test_security_guards.py": (),
     "tests/test_service_type.py": (),
     "tests/test_session_lifecycle.py": (),
+    "tests/test_solar_return.py": (),
     "tests/test_statistics.py": (),
     "tests/test_statistics_hourly.py": (),
+    "tests/test_statistics_metadata.py": (),
     "tests/test_statistics_recorder.py": (),
     "tests/test_stats_baseline.py": (),
 }

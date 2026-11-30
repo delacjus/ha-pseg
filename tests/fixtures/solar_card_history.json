@@ -1,0 +1,27 @@
+{
+  "description": "Synthetic daily history_14d for two accounts. tests/test_return_compensation.py checks the coordinator publishes exactly these field names; tests/test_energy_card.js renders them. days_ago 1 is yesterday. Dollar fields are estimates.",
+  "fields": ["date", "kwh", "cost", "return_kwh", "return_cost"],
+  "accounts": {
+    "solar": {
+      "meter": "Meter #11112222",
+      "latest_cost": 2.5,
+      "history_14d": [
+        {"days_ago": 6, "kwh": 6.0, "cost": 1.5, "return_kwh": 3.0},
+        {"days_ago": 5, "kwh": 12.0, "cost": 3.0, "return_kwh": 2.0, "return_cost": 0.36},
+        {"days_ago": 4, "kwh": 5.0, "cost": 1.25, "return_kwh": 9.0, "return_cost": 1.62},
+        {"days_ago": 3, "kwh": 8.0, "cost": 2.0, "return_kwh": 0.0, "return_cost": 0.0},
+        {"days_ago": 2, "kwh": 9.0, "cost": 2.25, "return_kwh": 4.5, "return_cost": 0.81},
+        {"days_ago": 1, "kwh": 10.0, "cost": 2.5}
+      ]
+    },
+    "plain": {
+      "meter": "Meter #33334444",
+      "latest_cost": 2.5,
+      "history_14d": [
+        {"days_ago": 3, "kwh": 7.0, "cost": 1.75},
+        {"days_ago": 2, "kwh": 11.0, "cost": 2.75},
+        {"days_ago": 1, "kwh": 10.0, "cost": 2.5}
+      ]
+    }
+  }
+}

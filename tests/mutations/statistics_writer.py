@@ -110,11 +110,11 @@ MUTATIONS = [
     ),
     (
         "w13-reparse-canonical-replay-start", "coordinator.py",
-        "                start = datetime.fromisoformat(str(raw_start))\n"
-        "                if start.tzinfo is None:",
-        "                start = datetime.fromisoformat(str(raw_start))\n"
-        "                start = start.replace(tzinfo=dt_util.get_time_zone(\"America/New_York\")).astimezone(UTC)\n"
-        "                if start.tzinfo is None:",
+        "        start = datetime.fromisoformat(value)\n"
+        "    except ValueError:",
+        "        start = datetime.fromisoformat(value)\n"
+        "        start = start.replace(tzinfo=dt_util.get_time_zone(\"America/New_York\"))\n"
+        "    except ValueError:",
         F + "test_writer_partial_sql_failure_and_cold_replay[fall25]",
     ),
 ]
@@ -170,7 +170,7 @@ COVERAGE = {
         L + "test_partial_backfill_rechains_newer_rows",
     ),
     "w13-reparse-canonical-replay-start": (
-        "PsegDataUpdateCoordinator._async_replay_mutation", "cold DB retains all 25 canonical UTC starts",
+        "_journal_start", "cold DB retains all 25 canonical UTC starts",
         P + "test_canonical_aware_25_hour_recovery_no_reparsing",
     ),
 }

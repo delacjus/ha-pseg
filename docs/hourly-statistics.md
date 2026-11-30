@@ -144,6 +144,86 @@ both series and either commits the provenance or replays the same rows. Do not
 delete this file to "fix" a day; a repeated failure is a recorder problem, not a
 reason to clear history.
 
+Replay only accepts statistic ids it recognizes (`_energy_consumption`,
+`_energy_cost`, `_electricity_return`). A journal naming anything else is refused
+before any recorder write and stays pending; new imports wait behind it. The
+same happens when a journal row is malformed: a start that is not an exact UTC
+hour, a missing or non-finite value, rows out of order or before the journal's
+first start. Every pending entry is checked before anything is read back or
+written, so a bad entry never produces a half-replayed batch.
+
+### Solar export statistic
+
+Net-metered (solar) accounts also get `pseg:<meter_id>_electricity_return`:
+energy returned to the grid in kWh, as its own cumulative series next to the
+consumption and cost pair. It is reconciled after that pair under the same lock,
+with its own rows, promoted days and journal entry, so a problem with export
+never changes consumption or cost rows and never fails a poll (it is logged).
+A manual backfill still reports an export failure; running it again repairs the
+missing export rows without touching the consumption or cost rows already
+written. A day without a proven export reading is left as a gap, never imported
+as zero. Hourly export rows replace a day only under the same rules as
+consumption (closed, complete, labels proven, total within tolerance of the
+daily export).
+
+Next to it, `pseg:<meter_id>_electricity_return_compensation` (USD, named
+"PSE&G Electricity Return Compensation (Estimated)") values each export day.
+The integration reconciles them together after consumption and cost. It uses
+one journal from a common first day and replays an interrupted write before
+the next import. Only series with changed rows enter the journal.
+
+- For a day without compensation, use the stored cost divided by the stored kWh
+  for the same New York day. Both series must have a midnight row or the complete
+  hourly set, and both day totals must be positive. Read that snapshot under the entry lock
+  after any pending journal is settled and before the same run writes
+  consumption or cost, so a backfill that re-estimates cost at today's rate
+  cannot change the rate used for those days. Any other day uses the configured
+  price per kWh, read once per import (0 is allowed).
+- Unchanged export keeps the exact stored compensation rows. An unchanged
+  quantity promoted from daily to hourly keeps the stored dollar total. The
+  integration splits the total across hours in proportion to kWh and allocates
+  the rounding remainder at six decimals. A real kWh correction uses the day's
+  stored dollars per stored kWh. A zero-export, zero-dollar day is priced like
+  a new day if positive export arrives.
+- If the stored export and compensation rows of a day do not line up (different
+  starts, negative or missing values), the stored compensation is kept and the
+  log says `PSE&G export compensation: N day(s) kept their stored estimate`.
+  A compensation day whose export is missing keeps its rows while the export
+  is repaired.
+- A recorder read error while taking the rate snapshot stops the export family
+  for that run (`Could not read the gross statistics that price export
+  compensation`). Consumption and cost can still import.
+- Portal cost evidence and the dollar figure on an incoming daily record are
+  never used.
+
+Each changed series re-chains every stored row from the import's first day,
+including any newer rows outside the requested backfill. One fully hourly
+731-day span fits under the 20,000-row journal limit. Two such series exceed
+it. If the export mutation would exceed the limit, the integration reports
+`Could not journal the export statistics mutation` before either export
+series is written, with no pending export journal. Gross imports proceed
+through their own journal and size check.
+
+If the recorder already holds an export or compensation row that is not on an
+exact UTC hour (for example one written by another tool in a half-hour time
+zone) or has no state, no import can replace it. The integration then leaves
+that day and every earlier day of both series in the import unchanged, imports
+only the later days, and
+logs `PSE&G export statistics: N day(s) hold stored rows that cannot be
+replaced`. Nothing is left pending, so consumption and cost keep importing. The
+integration never deletes recorder rows; to let those days import again, the
+stray row has to be removed from the recorder by hand, after a backup.
+
+To roll back solar statistics, pause imports as above, back up
+the recorder and `.storage/pseg.statistics.<entry_id>`, and if **Download
+diagnostics** shows `statistics.pending_recovery: true`, resume imports on the
+current release until it reads `false` (the pending export rows are then
+settled), pause again, and only then downgrade. Journal replay requires a
+release that recognizes all IDs in the pending mutation. Leave the recorded
+export and compensation rows in place and remove any Energy dashboard
+selections if you stop using them. To correct or remove estimated compensation,
+back up the recorder and scope the procedure to the compensation statistic ID.
+
 ## Troubleshooting
 
 | Symptom | Meaning | Action |
