@@ -409,8 +409,8 @@
         {
           "old_sha256": "8f2be174584fe6bd128ce165cfaf57b2d864ae5b358d151b39336cfdc5a506d4",
           "new_sha256": "7a9d64da982ef4a937f3fa5144775d36e454c3335565f69a54877f6d840f27f7",
-          "evidence": "Identical same-meter hours count once with all provenance retained. Different raw readings at the same meter start leave the account hour unknown. Export uses the same rules. Oversized x values count as invalid points without aborting the chart.",
-          "reviewer": "pending parent review"
+          "evidence": "Identical same-meter hours count once with all provenance retained. Different raw readings at the same meter start leave the account hour unknown. Export uses the same rules. Oversized x values count as invalid points without aborting the chart. A synthetic 25-point fall-back day with two different readings at the repeated 01:00 now drops that hour (reason missing_hours instead of dst_ambiguous); the day stays daily either way and the portal sends 24 merged points.",
+          "reviewer": "Claude opus-5-5 review R1 APPROVE at 87c3709 (KB 8a0f3e7c-2b1d-4c5e-9f6a-7d3b2e1c0a94)"
         }
       ]
     }
