@@ -443,3 +443,49 @@ def test_hourly_unpadded_labels_fall_back_merged_hours_dst_ambiguous() -> None:
     assert checks[day].complete is False
     assert checks[day].reason == "dst_ambiguous"
 
+
+def test_hourly_solar_pair_promotes_delivered_day_with_zero_export_invalids() -> None:
+    """Negative-first paired export rows never taint delivered totals or invalid point counts."""
+    from custom_components.pseg.pseg_client import PsegClient
+    from tests.support.stats_model import ny_wall_hour_to_x_ms
+
+    client = object.__new__(PsegClient)
+    day = date(2026, 10, 20)
+    delivered_points = [
+        {
+            "x": ny_wall_hour_to_x_ms(day, h),
+            "y": 1.0 if h < 12 else 0.0,
+            "hs": {"start": "10/20/2026", "end": "10/20/2026"},
+        }
+        for h in range(24)
+    ]
+    export_points = [
+        {
+            "x": ny_wall_hour_to_x_ms(day, h),
+            "y": 0.0 if h < 12 else -1.5,
+            "hs": {"start": "10/20/2026", "end": "10/20/2026"},
+        }
+        for h in range(24)
+    ]
+    payload = {
+        "Data": {
+            "series": [
+                {"name": "Meter #1 (RS)", "data": export_points},
+                {"name": "Meter #1 (RS)", "data": delivered_points},
+            ]
+        }
+    }
+    parsed = client._parse_hourly_chart(payload)
+    assert parsed["hourly_invalid_points"] == 0
+    assert parsed["contributing_meter_ids"] == ["1"]
+    checks = validate_hourly_days(
+        parsed["hourly_records"],
+        {day: 12.0},
+        datetime(2028, 1, 1, tzinfo=UTC),
+        granularity=parsed["hourly_granularity"],
+        days={day: 12.0},
+    )
+    assert checks[day].complete is True
+    assert checks[day].reason is None
+
+

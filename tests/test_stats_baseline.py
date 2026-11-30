@@ -473,9 +473,10 @@ def test_repo_at_head_is_equal_to_the_reviewed_baseline() -> None:
     code, report = stats_baseline.run(MANIFEST_PATH, REPO_ROOT)
     assert code == 0, report["unreviewed_changes"]
     assert report["surfaces_total"] == 20
-    assert report["equal"] == 20
+    assert report["equal"] == 19
     assert report["unreviewed"] == 0
-    assert report["approved_expected_delta"] == 0
+    assert report["approved_expected_delta"] == 1
+    assert [row["name"] for row in report["approved_deltas"]] == ["PsegClient._parse_hourly_chart"]
     assert len(report["known_v1_6_0_parser_changes"]) == 5
     assert report["blanket_module_or_file_identity_claimed"] is False
 

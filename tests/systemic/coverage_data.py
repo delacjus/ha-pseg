@@ -623,8 +623,8 @@ BASELINE_FAST = {
         "71230b3ba553548398c220e5cb34ee76230f6d93bee719a99fd084fdb7ffc36c",
     ),
     "tests/test_pseg_client.py": (
-        128,
-        "90ee90aa08fd190d420275621fcea4c605d7c178fb2f3f89d65300023747e4af",
+        140,
+        "d50382d2c4f9df9502960453ad40a2f2cdb98001326c3afdaaab914e8783e3ad",
     ),
     "tests/test_release_check.py": (
         47,
@@ -662,8 +662,8 @@ BASELINE_FAST = {
         "22ff641501a44de254d0c7a4874daa0542e7dfdb017d31db0a23eff0c5bde3d7",
     ),
     "tests/test_statistics_hourly.py": (
-        27,
-        "82805593436adbb78ca54535104dac81ed2160890464232bfa40904b30a2fe92",
+        28,
+        "4b089cd6e5c5a4e152d7953c57011859cafb1f439023caaae5417777c11b4018",
     ),
     "tests/test_statistics_recorder.py": (
         60,
