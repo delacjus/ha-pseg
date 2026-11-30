@@ -22,6 +22,7 @@ from homeassistant.components.recorder.models import (
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     statistics_during_period,
+    valid_statistic_id,
 )
 from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.config_entries import ConfigEntry
@@ -394,7 +395,9 @@ def _resolve_statistic_metadata(statistic_id: Any) -> StatisticMetaData | None:
     Legacy consumption/cost ids resolve to the same metadata the writer uses, so a
     journal left by an older release replays unchanged.
     """
-    if not isinstance(statistic_id, str):
+    # HA rejects an id it considers invalid only when the import runs, after any
+    # earlier series of the same mutation was already queued; refuse it here.
+    if not isinstance(statistic_id, str) or not valid_statistic_id(statistic_id):
         return None
     body = statistic_id.removeprefix(f"{DOMAIN}:")
     if body == statistic_id:

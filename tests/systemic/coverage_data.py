@@ -665,8 +665,8 @@ BASELINE_FAST = {
         "450e7184e7e4f4d6eef040cec966b578f85dbe5191dac0cecf240ac69bc9d831",
     ),
     "tests/test_solar_return.py": (
-        27,
-        "b8797b9755605550e9e1e8530c7f66f8e551a6c0f28d6bab09627ec5956f31a9",
+        28,
+        "6f244b9c0c3bc5574d0d5a98676ae74aa88def88e561c2abb0ba2adaab256192",
     ),
     "tests/test_statistics.py": (
         6,
@@ -677,8 +677,8 @@ BASELINE_FAST = {
         "4b089cd6e5c5a4e152d7953c57011859cafb1f439023caaae5417777c11b4018",
     ),
     "tests/test_statistics_metadata.py": (
-        49,
-        "78e6ff4796f15ee51799ff8e231bfc1cb24f48a3d417c7d08d839f32b84b5093",
+        52,
+        "336104022bcb4fa3fb97dfb566b4557b16f5bb63c4ad59839715269fb95fae65",
     ),
     "tests/test_statistics_recorder.py": (
         60,

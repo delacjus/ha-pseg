@@ -88,7 +88,7 @@ def test_legacy_ids_resolve_to_the_exact_legacy_metadata() -> None:
 
 @pytest.mark.parametrize(
     "meter_id",
-    ["m1", "123456789", "Meter #12345", "electric_meter", "a__b", "meter"],
+    ["m1", "123456789", "Meter #12345", "electric_meter", "meter"],
 )
 def test_writer_ids_round_trip_through_the_resolver(meter_id: str) -> None:
     """Every id the writer can produce resolves to the writer's own metadata."""
@@ -115,6 +115,8 @@ def test_writer_ids_round_trip_through_the_resolver(meter_id: str) -> None:
         "pseg:M1_energy_cost",
         "pseg:m 1_energy_consumption",
         "pseg:m-1_energy_consumption",
+        "pseg:m__1_energy_cost",
+        "pseg:m__1_electricity_return",
         "pseg:",
         "",
         None,
@@ -123,6 +125,18 @@ def test_writer_ids_round_trip_through_the_resolver(meter_id: str) -> None:
 )
 def test_unknown_ids_never_resolve(statistic_id: object) -> None:
     assert _resolve_statistic_metadata(statistic_id) is None
+
+
+def test_ids_home_assistant_would_reject_never_resolve() -> None:
+    """A meter id that cleans to a double underscore gives an id HA refuses at import.
+
+    The gross writer could never have stored such a series, so replay must refuse it
+    before queueing any other series of the same mutation.
+    """
+    consumption, _rows, cost, _cost_rows = build_external_statistics([], "a__b")
+    assert consumption["statistic_id"] == "pseg:a__b_energy_consumption"
+    assert _resolve_statistic_metadata(consumption["statistic_id"]) is None
+    assert _resolve_statistic_metadata(cost["statistic_id"]) is None
 
 
 async def test_legacy_two_series_journal_replays_with_exact_metadata(coord) -> None:
@@ -143,7 +157,12 @@ async def test_legacy_two_series_journal_replays_with_exact_metadata(coord) -> N
 
 @pytest.mark.parametrize(
     "unknown_id",
-    ["pseg:m1_gas_consumption", "other:m1_energy_cost", "pseg:M1_energy_cost"],
+    [
+        "pseg:m1_gas_consumption",
+        "other:m1_energy_cost",
+        "pseg:M1_energy_cost",
+        "pseg:m__1_energy_cost",
+    ],
 )
 async def test_unknown_series_replays_nothing(coord, unknown_id: str) -> None:
     """A known series listed before the unknown one is not submitted either."""

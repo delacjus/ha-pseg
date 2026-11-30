@@ -501,6 +501,19 @@ def test_off_hour_negative_is_not_hourly_export_sign_evidence() -> None:
     assert result["history_14d"][0]["return_kwh"] == 6.0
 
 
+def test_out_of_float_range_x_in_export_sibling_keeps_delivered_hours() -> None:
+    """An x beyond float range is no valid hour, never an OverflowError that drops the poll."""
+    sibling = _hourly(NAME, dict.fromkeys(range(24), 0.0))
+    huge = _hour(DAY, 12, -1.0)
+    huge["x"] = 10**309
+    sibling["data"].append(huge)
+
+    result, _ = _poll(_solar_daily(), _payload(_hourly(NAME, _delivered_hours()), sibling))
+
+    assert "return_hourly_records" not in result
+    assert [r["kwh"] for r in result["hourly_records"]] == [0.5] * 24
+
+
 def test_invalid_date_reading_is_not_daily_delivered_sign_evidence() -> None:
     zeros = _daily(NAME, {"10/20/2026": 0.0})
     zeros["data"].append({"x": 1, "y": 5.0, "hs": {"start": "13/45/2026"}})

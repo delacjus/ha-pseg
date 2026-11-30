@@ -175,11 +175,8 @@ def _is_hourly_point(point: dict[str, Any]) -> bool:
     The same x checks the hourly parser applies before it counts a point: real
     epoch milliseconds, an existing New York wall-clock time, exactly on the hour.
     """
-    x = point.get("x")
-    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
-        return False
-    timestamp = float(x)
-    if not 1e12 <= timestamp <= 4e12:
+    timestamp = _finite_reading(point.get("x"))
+    if timestamp is None or not 1e12 <= timestamp <= 4e12:
         return False
     start, wall_status = ny_wall_ms_to_utc(timestamp)
     if start is None or wall_status == "dst_nonexistent":
