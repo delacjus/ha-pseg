@@ -46,6 +46,7 @@ from tests.support.boundaries import (
     reserve_inflight_renewal,
 )
 from tests.support.factory import exit_boundary
+from tests.support.oracle import has_entry_reauth_flow
 from tests.support.portal import Gate, Reply
 from tests.support.synthetic import build_synthetic_daily_chart, build_synthetic_hourly_chart
 from tests.systemic.coverage_data import (
@@ -683,7 +684,9 @@ async def test_loaded_admission_has_the_correct_public_outcome(hass, reason):
             assert driver.coordinator.auth_required, (
                 "corrupt admission keepalive did not ask for human sign-in"
             )
-            assert (await driver.snapshot()).flows
+            assert has_entry_reauth_flow(
+                (await driver.snapshot()).flows, driver.entry.entry_id
+            )
             return
         await driver.poll()
         posts = [
@@ -705,7 +708,9 @@ async def test_loaded_admission_has_the_correct_public_outcome(hass, reason):
             assert driver.coordinator.auth_required, (
                 "uncertain/spent budget did not ask for human sign-in"
             )
-            assert (await driver.snapshot()).flows
+            assert has_entry_reauth_flow(
+                (await driver.snapshot()).flows, driver.entry.entry_id
+            )
 
     ending = await run_focused_auth_case(hass, case, entry_data=entry_data)
     assert ending.success

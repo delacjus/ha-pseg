@@ -42,6 +42,7 @@ from tests.support.lifecycle import (
 from tests.support.oracle import (
     Oracle,
     ViolationCode,
+    has_entry_reauth_flow,
 )
 from tests.support.portal import Dispatch, FrozenCookie, Reply, ScriptedPortal
 
@@ -302,6 +303,21 @@ def test_i9_requires_timer_dispatch_not_direct_call() -> None:
     )
     assert len(issue_only_violations) == 1
     assert issue_only_violations[0].code == ViolationCode.I9
+
+
+def test_i9_reauth_flow_must_belong_to_the_failing_entry() -> None:
+    """A setup flow or another entry's reauth never proves this entry asked for sign-in."""
+    own = {"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_a"}}
+    setup = {"handler": "pseg", "context": {"source": "user"}}
+    other = {"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_b"}}
+
+    assert has_entry_reauth_flow((own,), "entry_a")
+    assert has_entry_reauth_flow((setup, other, own), "entry_a")
+    assert not has_entry_reauth_flow((setup,), "entry_a")
+    assert not has_entry_reauth_flow((other,), "entry_a")
+    assert not has_entry_reauth_flow((setup, other), "entry_a")
+    assert not has_entry_reauth_flow((), "entry_a")
+    assert not has_entry_reauth_flow((own,), None)
 
 
 def test_i12_checks_both_series_and_journal() -> None:

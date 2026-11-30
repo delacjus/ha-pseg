@@ -20,7 +20,7 @@ Group auth_r2 preserves 29 independent review probes (26 in test_independent_aut
 |---|---|
 | `__init__.py` | `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855` |
 | `conftest.py` | `ba7fe5d00ca5b0298ef2fbb11b5f8ae79075519177a13405ae1f94d20fbe4976` |
-| `test_independent_auth_r2.py` | `6148a7f8fdfe33af2f87707ffa9df63519cde66d617f09c7dfa52c5b21bd6c0b` |
+| `test_independent_auth_r2.py` | `d2ba8a1f0477c954f204d6fd85701ad4a35b2a6b87322cd19a53f0415559f887` |
 | `test_independent_auth_r2_extra.py` | `c34a09de377e5895913738d726578bd31e30c5eab7b18de05635106febdb6437` |
 
 ## Transformation Rationale
@@ -48,3 +48,5 @@ assert new_client.auth_reason is None
 ```
 **Rationale**: The human rearm's conservative global gap represents a PENDING retry rather than a second re-auth demand. Under this contract, no new failure is recorded and no slot is spent, yielding `PsegTransientError` and `new_client.auth_reason is None`. Both original bytes (`.orig.txt`) and adapted bytes (`.py.txt`) are retained in the archive to preserve this provenance.
 
+## Supersession (2026-11-29, built-in reauth repair)
+Superseded test_d3_uncertain_state_never_prompts_human: the custom reauth_required repair issue was removed (upstream sidprax/ha-pseg#26). The disjunction 'flow or issue or auth_required' became a strict conjunction 'reauth flow and pseg_reauth_<entry> notification and auth_required' plus 'no custom issue'. Strictly stronger.
