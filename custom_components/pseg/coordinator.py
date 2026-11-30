@@ -80,6 +80,7 @@ from .statistics_hourly import (
     ny_midnight_utc,
     parse_day,
     rows_by_day,
+    unreplaceable_days,
     validate_hourly_days,
     values_close,
 )
@@ -1680,8 +1681,28 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         complete = {day: check for day, check in validations.items() if check.complete}
         first_start = min(ny_midnight_utc(day) for day in daily)
 
-        prior = await _async_get_last_stat_before(self.hass, statistic_id, first_start)
         existing = await _async_get_stats_from(self.hass, statistic_id, first_start)
+        # A stored export row off the hourly grid (or without a state) can be
+        # neither replaced nor re-sent, so any mutation touching or re-chaining
+        # its day would fail readback and leave a journal that blocks every later
+        # import, gross included. Keep that day and every earlier one as stored
+        # and reconcile only the days after it.
+        frozen = unreplaceable_days(existing)
+        if frozen:
+            last_frozen = max(frozen)
+            _LOGGER.warning(
+                "PSE&G export statistics: %d day(s) hold stored rows that cannot be "
+                "replaced (off the hourly grid or without a state); those days and "
+                "earlier export days were kept unchanged",
+                len(frozen),
+            )
+            daily = {day: kwh for day, kwh in daily.items() if day > last_frozen}
+            complete = {day: check for day, check in complete.items() if day > last_frozen}
+            if not daily:
+                return
+            first_start = min(ny_midnight_utc(day) for day in daily)
+            existing = [row for row in existing if row[0] >= first_start]
+        prior = await _async_get_last_stat_before(self.hass, statistic_id, first_start)
         if not self._can_mutate_statistics():
             return
 
@@ -1777,9 +1798,20 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         recorder write, the live pause/ownership is re-checked around the write,
         the rows and sums are read back before the provenance commit, and any
         failure keeps the journal for an exact replay. Returns True once committed.
+
+        The mutation passes the same validation as a journal replay before it is
+        journaled: rows HA would reject, or that could never verify, must not
+        become a pending journal that blocks every later import.
         """
         if not self._can_mutate_statistics():
             return False
+        try:
+            _prepare_journal_mutation(mutation)
+        except PsegStatisticsError as err:
+            raise PsegStatisticsError(
+                f"The {family} statistics mutation is not replayable; nothing was "
+                "journaled or written"
+            ) from err
         try:
             mutation_id = await self._stats_state.async_begin(mutation)
         except Exception as err:

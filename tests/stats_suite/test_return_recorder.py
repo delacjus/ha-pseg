@@ -9,14 +9,18 @@ per-account id, and that the established gross rows never move because of export
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 import functools
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    get_metadata,
+    statistics_during_period,
+)
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, HomeAssistant
 import pytest
@@ -31,6 +35,7 @@ from custom_components.pseg.coordinator import (
     PsegDataUpdateCoordinator,
     PsegStatisticsConflictError,
     PsegStatisticsError,
+    _return_statistic_metadata,
 )
 from custom_components.pseg.pseg_client import PsegClient
 from custom_components.pseg.statistics_hourly import (
@@ -612,3 +617,89 @@ async def test_export_ids_are_scoped_to_each_account(hass) -> None:
     assert await _rows(hass, "pseg:m2_electricity_return") == _daily_rows(
         [("2026-10-01", 3.0), ("2026-10-02", 3.0)]
     )
+
+
+# HA's import API checks the hour in the caller's own offset: 10:00+05:30 passes
+# and is stored at hh:30 UTC, a start no hourly or daily export row can replace.
+KOLKATA = timezone(timedelta(hours=5, minutes=30))
+
+
+async def _seed_off_grid_export(hass: HomeAssistant, day: date, state: float, total: float) -> None:
+    async_add_external_statistics(
+        hass,
+        _return_statistic_metadata("m1"),
+        [{"start": datetime(day.year, day.month, day.day, 10, tzinfo=KOLKATA), "state": state, "sum": total}],
+    )
+    await async_wait_recording_done(hass)
+
+
+@pytest.mark.slow
+async def test_off_grid_export_row_never_leaves_a_journal_blocking_gross(
+    coord, hass, caplog: pytest.LogCaptureFixture
+) -> None:
+    await coord.async_record_statistics(_recs("2026-10-01", 3), meter_id="m1")
+    await async_wait_recording_done(hass)
+    await _seed_off_grid_export(hass, date(2026, 10, 2), 0.5, 4.5)
+    seeded = await _rows(hass, RETURN_ID)
+    assert (datetime(2026, 10, 2, 4, 30, tzinfo=UTC), 0.5, 4.5) in _on(seeded, "2026-10-02")
+
+    # A complete, matching export day for 10-02: promoting it would upsert 24 hours
+    # beside the 04:30 row, fail readback and keep a journal nothing can settle.
+    spy = _WriteSpy()
+    with patch.object(coord_mod, "async_add_external_statistics", spy):
+        await coord.async_record_statistics(
+            _recs("2026-10-01", 3, returns={"2026-10-02": 2.4}),
+            meter_id="m1",
+            return_hourly_records=_export_hours("2026-10-02", 0.1),
+            return_hourly_granularity="hourly",
+        )
+    await async_wait_recording_done(hass)
+
+    assert spy.ids == []
+    assert await _rows(hass, RETURN_ID) == seeded
+    assert coord._stats_state.promoted(RETURN_ID) == {}
+    assert not coord._stats_state.has_pending()
+    assert "cannot be replaced" in caplog.text
+
+    # The next poll carries gross only; nothing pending may block it.
+    await coord.async_record_statistics(_recs("2026-10-04", 1, ret=None), meter_id="m1")
+    await async_wait_recording_done(hass)
+
+    days = ["2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04"]
+    assert await _rows(hass, CONSUMPTION_ID) == _daily_rows([(day, 10.0) for day in days])
+    assert await _rows(hass, COST_ID) == _daily_rows([(day, 2.5) for day in days])
+    assert await _rows(hass, RETURN_ID) == seeded
+    assert not coord._stats_state.has_pending()
+
+
+@pytest.mark.slow
+async def test_export_after_an_off_grid_day_imports_and_earlier_days_stay(
+    coord, hass, caplog: pytest.LogCaptureFixture
+) -> None:
+    await coord.async_record_statistics(_recs("2026-10-01", 2), meter_id="m1")
+    await async_wait_recording_done(hass)
+    await _seed_off_grid_export(hass, date(2026, 10, 1), 0.5, 2.5)
+    before = await _rows(hass, RETURN_ID)
+
+    # 10-01 agrees with its stored rows but stays out of the mutation: re-chaining
+    # through it would re-send the 04:30 row, which HA refuses after the journal.
+    # 10-02 promotes and 10-03 is new, both chained from the stored 04:30 sum.
+    await coord.async_record_statistics(
+        _recs("2026-10-01", 3, returns={"2026-10-01": 2.5, "2026-10-02": 2.4}),
+        meter_id="m1",
+        return_hourly_records=_export_hours("2026-10-02", 0.1),
+        return_hourly_granularity="hourly",
+    )
+    await async_wait_recording_done(hass)
+
+    export = await _rows(hass, RETURN_ID)
+    assert _on(export, "2026-10-01") == _on(before, "2026-10-01")
+    day = _on(export, "2026-10-02")
+    assert [start for start, _, _ in day] == expected_hour_starts(date(2026, 10, 2))
+    assert {state for _, state, _ in day} == {0.1}
+    assert (day[0][2], day[-1][2]) == (pytest.approx(2.6), pytest.approx(4.9))
+    assert _on(export, "2026-10-03") == [(_midnight("2026-10-03"), 2.0, pytest.approx(6.9))]
+    assert coord._stats_state.promoted(RETURN_ID)["2026-10-02"]["total_kwh"] == 2.4
+    assert not coord._stats_state.has_pending()
+    assert "cannot be replaced" in caplog.text
+    assert len(await _rows(hass, CONSUMPTION_ID)) == 3

@@ -146,7 +146,11 @@ reason to clear history.
 
 Replay only accepts statistic ids it recognizes (`_energy_consumption`,
 `_energy_cost`, `_electricity_return`). A journal naming anything else is refused
-before any recorder write and stays pending; new imports wait behind it.
+before any recorder write and stays pending; new imports wait behind it. The
+same happens when a journal row is malformed: a start that is not an exact UTC
+hour, a missing or non-finite value, rows out of order or before the journal's
+first start. Every pending entry is checked before anything is read back or
+written, so a bad entry never produces a half-replayed batch.
 
 ### Solar export statistic
 
@@ -161,6 +165,15 @@ written. A day without a proven export reading is left as a gap, never imported
 as zero. Hourly export rows replace a day only under the same rules as
 consumption (closed, complete, labels proven, total within tolerance of the
 daily export).
+
+If the recorder already holds an export row that is not on an exact UTC hour
+(for example one written by another tool in a half-hour time zone) or has no
+state, no import can replace it. The integration then leaves that day and every
+earlier export day in the import unchanged, imports only the later days, and
+logs `PSE&G export statistics: N day(s) hold stored rows that cannot be
+replaced`. Nothing is left pending, so consumption and cost keep importing. The
+integration never deletes recorder rows; to let those days import again, the
+stray row has to be removed from the recorder by hand, after a backup.
 
 To roll back a release that added this statistic: pause imports as above, back up
 the recorder and `.storage/pseg.statistics.<entry_id>`, and if **Download

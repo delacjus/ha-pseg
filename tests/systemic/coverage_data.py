@@ -649,8 +649,8 @@ BASELINE_FAST = {
         "5292242acecdfc7459df1839dc4750778612440459a745ac5a7c37fae34cad36",
     ),
     "tests/test_return_statistics.py": (
-        10,
-        "6cc53924b2482c785d31118c2e52b75930dc2b6ff43d96bb60987aa8a6b55063",
+        12,
+        "e5d9d23ea8832931269282576e41e211bc10bdc2bde82aaf1f2a38e1818f2f8f",
     ),
     "tests/test_security_guards.py": (
         4,

@@ -8,7 +8,7 @@ those rely on without a database.
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.components.recorder.tasks import SynchronizeTask
@@ -23,7 +23,11 @@ from custom_components.pseg.coordinator import (
     _resolve_statistic_metadata,
     _return_statistic_metadata,
 )
-from custom_components.pseg.statistics_hourly import expected_hour_starts
+from custom_components.pseg.statistics_hourly import (
+    expected_hour_starts,
+    ny_midnight_utc,
+    unreplaceable_days,
+)
 from custom_components.pseg.statistics_state import MAX_PENDING_ROWS
 
 
@@ -118,8 +122,10 @@ class _Client:
         return True
 
 
-def _poll_data(**extra) -> dict:
-    records = [{"date": "2026-10-01", "kwh": 4.0, "cost": 1.0, "return_kwh": 1.5}]
+def _poll_data(*, solar: bool = True, **extra) -> dict:
+    records = [{"date": "2026-10-01", "kwh": 4.0, "cost": 1.0}]
+    if solar:
+        records[0]["return_kwh"] = 1.5
     return {"meter": "Meter #7", "history_14d": records, "daily_records": records, **extra}
 
 
@@ -139,12 +145,15 @@ async def test_poll_passes_export_hours_and_leaves_non_solar_calls_unchanged(
         ),
         {},
     )
-    plain = PsegDataUpdateCoordinator(hass, _Client(_poll_data()), {})
+    daily_only = PsegDataUpdateCoordinator(hass, _Client(_poll_data()), {})
+    plain = PsegDataUpdateCoordinator(hass, _Client(_poll_data(solar=False)), {})
     with (
         patch.object(solar, "async_record_statistics", AsyncMock()) as solar_record,
+        patch.object(daily_only, "async_record_statistics", AsyncMock()) as daily_only_record,
         patch.object(plain, "async_record_statistics", AsyncMock()) as plain_record,
     ):
         await solar._async_update_data()
+        await daily_only._async_update_data()
         await plain._async_update_data()
 
     assert solar_record.await_args.kwargs == {
@@ -155,7 +164,10 @@ async def test_poll_passes_export_hours_and_leaves_non_solar_calls_unchanged(
         "return_hourly_granularity": "hourly",
     }
     # Daily export rides on the records themselves; nothing else changes.
-    assert plain_record.await_args.args[0][0]["return_kwh"] == 1.5
+    assert daily_only_record.await_args.args[0][0]["return_kwh"] == 1.5
+    assert daily_only_record.await_args.kwargs == {"meter_id": "7"}
+    # A non-solar poll makes exactly the pre-export call.
+    assert plain_record.await_args.args[0] == [{"date": "2026-10-01", "kwh": 4.0, "cost": 1.0}]
     assert plain_record.await_args.kwargs == {"meter_id": "7"}
 
 
@@ -195,3 +207,46 @@ async def test_commit_barrier_waits_for_a_task_queued_behind_the_import(
         queued[0].future.set_result(None)
         await asyncio.wait_for(waiter, 1)
     instance.async_block_till_done.assert_awaited_once()
+
+
+def test_unreplaceable_days_are_off_grid_or_stateless_rows() -> None:
+    rows = [
+        (ny_midnight_utc(date(2026, 10, 1)), 2.0),
+        (datetime(2026, 10, 2, 4, 30, tzinfo=UTC), 0.5),
+        (ny_midnight_utc(date(2026, 10, 3)), None),
+        (datetime(2026, 10, 4, 5, tzinfo=UTC), 0.1),
+        (datetime(2026, 10, 5, 4, 0, 1, tzinfo=UTC), 0.1),
+    ]
+    assert unreplaceable_days(rows) == {date(2026, 10, 2), date(2026, 10, 3), date(2026, 10, 5)}
+    assert unreplaceable_days(rows[:1] + rows[3:4]) == set()
+
+
+async def test_unreplayable_export_mutation_is_refused_before_the_journal(
+    hass: HomeAssistant,
+) -> None:
+    """A mutation HA would reject or that could never verify is never journaled."""
+    coord = PsegDataUpdateCoordinator(hass, _Client(_poll_data()), {})
+    await coord._stats_state.async_load()
+    metadata = _return_statistic_metadata("m1")
+    mutation = {
+        "created_at": "2026-10-03T00:00:00+00:00",
+        "first_start": "2026-10-01T04:00:00+00:00",
+        "series": {
+            metadata["statistic_id"]: [
+                ["2026-10-01T04:00:00+00:00", 2.0, 2.0],
+                ["2026-10-01T04:30:00+00:00", 0.5, 2.5],
+            ]
+        },
+        "promoted": {},
+    }
+    add = MagicMock()
+    with (
+        patch.object(coord_mod, "async_add_external_statistics", add),
+        patch.object(coord._stats_state, "async_begin", AsyncMock()) as begin,
+        pytest.raises(coord_mod.PsegStatisticsError, match="export statistics mutation"),
+    ):
+        await coord._async_apply_family_mutation(mutation, [(metadata, [])], "export")
+
+    begin.assert_not_awaited()
+    add.assert_not_called()
+    assert not coord._stats_state.has_pending()

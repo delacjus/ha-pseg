@@ -442,6 +442,31 @@ def detect_hourly_days(
     return detected
 
 
+def unreplaceable_days(
+    rows: Sequence[tuple[datetime, float | None]],
+) -> set[date]:
+    """Return New York days holding stored rows that no replacement can overwrite.
+
+    HA upserts by exact start and accepts only UTC hour starts from an external
+    source, so a stored start off its day's hourly grid survives beside any
+    hourly or daily replacement and cannot be re-sent when later rows are
+    re-chained. A row without a state never reads back for verification. Either
+    makes every mutation that touches or re-chains that day unverifiable.
+    """
+    grids: dict[date, set[datetime]] = {}
+    days: set[date] = set()
+    for start, state in rows:
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=UTC)
+        day = ny_day_of(start)
+        grid = grids.get(day)
+        if grid is None:
+            grid = grids[day] = set(expected_hour_starts(day))
+        if start not in grid or state is None:
+            days.add(day)
+    return days
+
+
 def rows_by_day(
     rows: Sequence[tuple[datetime, float | None]],
 ) -> dict[date, list[tuple[datetime, float | None]]]:
