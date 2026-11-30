@@ -437,7 +437,7 @@ BASELINE_FAST = {
     ),
     "tests/stats_suite/test_interval_table.py": (
         414,
-        "b36a0a1b055a053de3cc21dda526d994cf11f40f2c6619b92476fbd34f08fa1a",
+        "3e22ec787e0a15187c5c6deadc3d78c0443c98ab8ad9625540d52b3fcac126b4",
     ),
     # Reviewed fast additions integrated alongside P2-09: P3-07 (KB 5096c307)
     # and P3-06 (KB d8c34961).
@@ -669,8 +669,8 @@ BASELINE_FAST = {
         "450e7184e7e4f4d6eef040cec966b578f85dbe5191dac0cecf240ac69bc9d831",
     ),
     "tests/test_solar_return.py": (
-        28,
-        "6f244b9c0c3bc5574d0d5a98676ae74aa88def88e561c2abb0ba2adaab256192",
+        35,
+        "a1afe6d060eda08628fb93f4920e31a0393d6854d7ed00067bfc12510ae4529b",
     ),
     "tests/test_statistics.py": (
         6,

@@ -608,11 +608,7 @@ def make_anomaly_points(
     if anomaly == "duplicate_hour":
         pts = make_case_points(day, valid_case, kwh_per_hour=kwh_per_hour)
         target_idx = 0 if len(pts) <= 6 else 6
-        orig_y = pts[target_idx]["y"]
-        pts[target_idx]["y"] = round(orig_y / 2.0, 4)
-        dup = dict(pts[target_idx])
-        dup["y"] = round(orig_y - pts[target_idx]["y"], 4)
-        pts.append(dup)
+        pts.append(dict(pts[target_idx]))
         return pts
     if anomaly == "meter_swap":
         return make_case_points(day, valid_case, kwh_per_hour=kwh_per_hour)

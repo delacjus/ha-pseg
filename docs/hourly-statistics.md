@@ -230,7 +230,7 @@ back up the recorder and scope the procedure to the compensation statistic ID.
 |---|---|---|
 | `statistics_granularity: daily` for several polls | The hourly chart was absent, daily-shaped, or did not validate | Keep the daily fallback; do not force hourly. Report sanitized logs if it persists. |
 | `granularity_not_hourly` | The payload did not look hourly | Safe fallback; the vendor contract may not be honoured for this account. |
-| `missing_hours` | A closed day lacked one or more expected starts | Safe fallback. Check whether the portal published a partial day. |
+| `missing_hours` | A closed day lacked one or more usable hourly readings | Safe fallback. Check whether the portal published a partial day or conflicting readings for one meter and hour. |
 | `sum_mismatch` | Hourly points did not add up to the daily total | Safe fallback; never force a promotion. |
 | `label_mismatch` | A raw label contradicted the UTC hour | Safe fallback; the vendor timestamp semantics need review. |
 | `timestamp_semantics_unverified` | Labels were date-only, bare wall-clock, or missing an explicit offset | Safe fallback; do not force hourly until aware start/end labels are observed. |
@@ -242,6 +242,14 @@ back up the recorder and scope the procedure to the compensation statistic ID.
 | `Recorder did not commit ...` | The commit barrier timed out | The journal stays pending. Check recorder health; the next poll retries. If it repeats, disable imports. |
 | `Conflicting daily readings from the portal ...` | The portal returned two different totals for one meter and day | Nothing was written. Wait for the portal to settle; see "Conflicting daily readings" below. |
 | `hourly` shows 23 or 25 rows | A DST day | Expected: 23 hours in spring, 25 in fall, always at New York midnights. |
+
+### Repeated hourly readings
+
+For delivered and exported energy, identical readings repeated for the same
+meter and hour count once. Every copy must support the interval before the day
+can be promoted. Conflicting readings leave the hour unknown and the day uses
+its daily total. Readings are compared before rounding, and readings from
+different meters still add together.
 
 ### Date labels and fall-back DST
 
