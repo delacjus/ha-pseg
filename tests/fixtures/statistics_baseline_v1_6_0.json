@@ -404,7 +404,7 @@
           "old_sha256": "8f2be174584fe6bd128ce165cfaf57b2d864ae5b358d151b39336cfdc5a506d4",
           "new_sha256": "d07624f0ab49a5641f17f6dbacf33a0dd43a907cecc8d899dbb50b692f741dce",
           "evidence": "A1 delivered-series selection: select the delivered series per meter's exact-name group via _group_and_select_delivered_series after validating every meter-series container, leaving downstream point/date/DST/label validation untouched.",
-          "reviewer": "A1 port (upstream 4b6aabd / select_meter_series_pair); pending parent review"
+          "reviewer": "Codex gpt-6.2-sol review R1 at 5d23725 (KB 08764a44-4fc2-4c44-9a1b-202611290002): sole changed digest of 20 tracked surfaces, in scope for A1"
         }
       ]
     }

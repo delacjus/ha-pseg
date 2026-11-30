@@ -152,9 +152,16 @@ def _series_numeric_values(series: dict[str, Any]) -> list[float]:
         if not isinstance(pt, dict):
             continue
         y = pt.get("y")
-        if isinstance(y, bool) or not isinstance(y, (int, float)) or not math.isfinite(y):
+        if isinstance(y, bool) or not isinstance(y, (int, float)):
             continue
-        values.append(float(y))
+        try:
+            value = float(y)
+        except OverflowError:
+            # An int beyond float range is no sign evidence; the chosen series'
+            # own parser still applies its usual validation to every point.
+            continue
+        if math.isfinite(value):
+            values.append(value)
     return values
 
 
@@ -173,6 +180,9 @@ def _select_delivered_series(candidates: list[dict[str, Any]]) -> dict[str, Any]
     validation; in a paired group, a nonpositive series with a strictly negative
     reading never feeds delivered data.
     """
+    if len(candidates) == 1:
+        # Non-solar accounts: keep the legacy path's validation order untouched.
+        return candidates[0]
     classified = [(series, _series_numeric_values(series)) for series in candidates]
     for series, vals in classified:
         if vals and all(v >= 0 for v in vals) and any(v > 0 for v in vals):
@@ -180,8 +190,6 @@ def _select_delivered_series(candidates: list[dict[str, Any]]) -> dict[str, Any]
     for series, vals in classified:
         if vals and all(v >= 0 for v in vals):
             return series
-    if len(classified) == 1:
-        return classified[0][0]
     for series, vals in classified:
         if not _is_signed_export_values(vals):
             return series

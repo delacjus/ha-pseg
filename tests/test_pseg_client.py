@@ -3117,6 +3117,70 @@ def test_solar_mixed_signs_and_invalid_numeric_follow_legacy_handling() -> None:
     assert hourly_parsed["hourly_invalid_points"] == 2
 
 
+def test_solar_bool_true_never_promotes_an_all_zero_candidate() -> None:
+    """A bool True counted as 1 would make the all-zero first series outrank delivered."""
+    day_obj = date(2026, 10, 20)
+    client = PsegClient(price_per_kwh=0.2)
+    daily_payload = {
+        "Data": {
+            "series": [
+                _meter("Meter #111 (RS)", [("10/19/2026", 0.0), ("10/20/2026", True)]),
+                _meter("Meter #111 (RS)", [("10/19/2026", 1.0), ("10/20/2026", 2.0)]),
+            ]
+        }
+    }
+    daily_parsed = client._parse_chart_data(daily_payload)
+    assert [(d["date"], d["kwh"]) for d in daily_parsed["history_14d"]] == [
+        ("2026-10-19", 1.0),
+        ("2026-10-20", 2.0),
+    ]
+
+    hourly_payload = {
+        "Data": {
+            "series": [
+                {
+                    "name": "Meter #111 (RS)",
+                    "data": [_solar_hourly_point(day_obj, 0, 0.0), _solar_hourly_point(day_obj, 1, True)],
+                },
+                {
+                    "name": "Meter #111 (RS)",
+                    "data": [_solar_hourly_point(day_obj, 0, 1.0), _solar_hourly_point(day_obj, 1, 2.0)],
+                },
+            ]
+        }
+    }
+    hourly_parsed = client._parse_hourly_chart(hourly_payload)
+    assert [r["kwh"] for r in hourly_parsed["hourly_records"]] == [1.0, 2.0]
+    assert hourly_parsed["hourly_invalid_points"] == 0
+
+
+def test_solar_out_of_float_range_sibling_does_not_break_valid_series() -> None:
+    """A same-name sibling with an int beyond float range is not sign evidence and never raises."""
+    day_obj = date(2026, 10, 20)
+    client = PsegClient(price_per_kwh=0.2)
+    daily_payload = {
+        "Data": {
+            "series": [
+                _meter("Meter #111 (RS)", [("10/20/2026", 3.0)]),
+                _meter("Meter #111 (RS)", [("10/20/2026", 10**309)]),
+            ]
+        }
+    }
+    daily_parsed = client._parse_chart_data(daily_payload)
+    assert [(d["date"], d["kwh"]) for d in daily_parsed["history_14d"]] == [("2026-10-20", 3.0)]
+
+    hourly_payload = {
+        "Data": {
+            "series": [
+                {"name": "Meter #111 (RS)", "data": [_solar_hourly_point(day_obj, 0, 3.0)]},
+                {"name": "Meter #111 (RS)", "data": [_solar_hourly_point(day_obj, 0, 10**309)]},
+            ]
+        }
+    }
+    hourly_parsed = client._parse_hourly_chart(hourly_payload)
+    assert [r["kwh"] for r in hourly_parsed["hourly_records"]] == [3.0]
+
+
 def test_solar_comparison_series_precedence() -> None:
     """Comparison-year series with a different name never beats the primary exact-name group."""
     day_obj = date(2026, 10, 20)
@@ -3289,4 +3353,3 @@ def test_solar_conflict_and_malformed_container_on_ignored_siblings() -> None:
     }
     with pytest.raises(PsegTransientError, match="Conflicting daily readings from the portal"):
         client._parse_chart_data(conflict_daily)
-

@@ -487,5 +487,3 @@ def test_hourly_solar_pair_promotes_delivered_day_with_zero_export_invalids() ->
     )
     assert checks[day].complete is True
     assert checks[day].reason is None
-
-

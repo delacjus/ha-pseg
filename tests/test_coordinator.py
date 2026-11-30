@@ -999,4 +999,3 @@ async def test_second_entry_auth_isolation(hass: HomeAssistant) -> None:
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry_b.entry_id}") is not None
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert [f["context"]["entry_id"] for f in flows] == [entry_a.entry_id]
-
