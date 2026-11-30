@@ -259,6 +259,7 @@ def test_interval_evidence_all_day_lengths(day_text, labels):
     day = date.fromisoformat(day_text)
     starts = expected_hour_starts(day)
     points = []
+    readings_by_wall_start = {}
     for i, start in enumerate(starts):
         if labels == 'date_only':
             a = b = day.strftime('%m/%d/%Y')
@@ -273,9 +274,12 @@ def test_interval_evidence_all_day_lengths(day_text, labels):
         local = start.astimezone(ZoneInfo('America/New_York'))
         wall_utc = datetime.combine(local.date(), local.time(), tzinfo=UTC)
         x_val = int(wall_utc.timestamp() * 1000)
-        points.append({'x': x_val, 'y': float(i + 1), 'hs': {'start': a, 'end': b}})
+        # Keep the repeated fall-back start's readings equal to exercise label
+        # and DST checks after the parser drops conflicting same-meter hours.
+        reading = readings_by_wall_start.setdefault(x_val, float(i + 1))
+        points.append({'x': x_val, 'y': reading, 'hs': {'start': a, 'end': b}})
     parsed = PsegClient()._parse_hourly_chart({'Data': {'series': [{'name': 'Meter #123', 'data': points}]}})
-    result = validate_hourly_day(day, parsed['hourly_records'], sum(range(1, len(starts) + 1)), datetime(2026, 12, 1, tzinfo=UTC))
+    result = validate_hourly_day(day, parsed['hourly_records'], sum(point['y'] for point in points), datetime(2026, 12, 1, tzinfo=UTC))
     expected_complete, expected_reason = V160_EXPECTED[(day_text, labels)]
     assert result.complete is expected_complete
     assert result.reason == expected_reason

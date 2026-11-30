@@ -1702,6 +1702,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # Every read happens before the first write: a failed read imports nothing,
         # and both series are chained from one consistent snapshot.
+        prior_consumption = await _async_get_last_stat_before(
+            self.hass, consumption_statistic_id, first_start
+        )
+        prior_cost = await _async_get_last_stat_before(self.hass, cost_statistic_id, first_start)
         existing_consumption = await _async_get_stats_from(
             self.hass, consumption_statistic_id, first_start
         )
@@ -1750,13 +1754,12 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             first_start = min(ny_midnight_utc(day) for day in daily.keys() | complete.keys())
             existing_consumption = [row for row in existing_consumption if row[0] >= first_start]
             existing_cost = [row for row in existing_cost if row[0] >= first_start]
-
-        prior_consumption = await _async_get_last_stat_before(
-            self.hass, consumption_statistic_id, first_start
-        )
-        prior_cost = await _async_get_last_stat_before(self.hass, cost_statistic_id, first_start)
-        if not self._can_mutate_statistics():
-            return
+            prior_consumption = await _async_get_last_stat_before(
+                self.hass, consumption_statistic_id, first_start
+            )
+            prior_cost = await _async_get_last_stat_before(self.hass, cost_statistic_id, first_start)
+            if not self._can_mutate_statistics():
+                return
 
         promoted_totals: dict[date, float] = {
             day: info["total_kwh"] for day, info in detected.items()

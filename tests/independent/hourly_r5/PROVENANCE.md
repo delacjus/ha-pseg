@@ -53,3 +53,13 @@ that rule is obsolete, so this one test is deliberately changed:
 Tests are marked `independent` via module-level `pytestmark`; the directory conftest holds fixtures only.
 
 Other promotion edits are import/format-only (parent AST audit): an unused `_hourly_chart` import dropped and imports reordered in two `test_independent_hourly_r5.py` functions, and the `physical_statistics_store` conftest fixture reformatted (comment kept as docstring). No other test body differs from the archive.
+
+## Hourly repeat contract supersession: `test_interval_evidence_all_day_lengths`
+
+The same New York wall-clock start occurs twice on the fall-back day. The old
+fixture gave those two points different readings by using the index of each
+absolute start. The parser now omits conflicting same-meter hours, which removed
+the very points this probe uses to check DST ambiguity and label precedence.
+The two points now share one reading and retain their original labels. The
+daily total comes from the fixture readings. The expected outcomes, assertions,
+collection, and archived sources are preserved. Pending parent review.
