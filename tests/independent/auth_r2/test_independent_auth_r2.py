@@ -298,15 +298,22 @@ async def test_d3_uncertain_state_never_prompts_human(hass):
             await coord._async_keepalive(None)
         await coord.async_refresh()
         await hass.async_block_till_done()
+        from homeassistant.components import persistent_notification
+
         flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
         issue = ir.async_get(hass).async_get_issue(DOMAIN, "reauth_required_" + entry.entry_id)
+        notification = hass.data.get(persistent_notification.DOMAIN, {}).get(
+            f"pseg_reauth_{entry.entry_id}"
+        )
         proof = {"auth_required": coord.auth_required, "status": coord.status,
                  "reauth_flows": len(flows), "issue": issue is not None,
+                 "notification": notification is not None,
                  "renewal_http": sum(1 for e in vendor.events if e[2] == "/"),
                  "stored_untouched": entry.data[CONF_RENEWAL_ADMISSION] == "corrupt"}
         print("D3_PROOF", proof)
         assert proof["renewal_http"] == 0 and proof["stored_untouched"]
-        assert proof["reauth_flows"] or proof["issue"] or proof["auth_required"], (
+        assert issue is None
+        assert proof["reauth_flows"] and proof["notification"] and proof["auth_required"], (
             "corrupt budget refuses renewal forever but never asks for the repairing sign-in")
     finally:
         unsub()

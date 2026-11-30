@@ -149,12 +149,6 @@
       }
     }
   },
-  "issues": {
-    "reauth_required": {
-      "title": "PSE&G Authentication Required",
-      "description": "Your PSE&G session has expired. Please re-authenticate under Settings > Devices & Services > PSE&G."
-    }
-  },
   "services": {
     "backfill_history": {
       "name": "Backfill Energy History",

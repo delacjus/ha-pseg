@@ -358,6 +358,7 @@ async def test_reload_after_reservation_carries_spent_slot(hass, monkeypatch):
 
 
 async def test_retired_keepalive_cannot_dismiss_replacement_auth_issue(hass, monkeypatch):
+    from homeassistant.components import persistent_notification
     from homeassistant.helpers import issue_registry as ir
     entry = MockConfigEntry(domain=DOMAIN, version=2, unique_id=METER, data={
         CONF_PORTAL_COOKIES: "MM_SID=synthetic; MM_RememberMe=synthetic-a",
@@ -383,11 +384,14 @@ async def test_retired_keepalive_cannot_dismiss_replacement_auth_issue(hass, mon
         new.auth_required = True
         new.status = "auth_required"
         new._raise_auth_issues("synthetic current auth refusal")
-        issue_id = "reauth_required_" + entry.entry_id
-        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+        notification_id = "pseg_reauth_" + entry.entry_id
+        assert notification_id in hass.data.get(persistent_notification.DOMAIN, {})
+        assert ir.async_get(hass).async_get_issue(DOMAIN, "reauth_required_" + entry.entry_id) is None
         release.set()
         await asyncio.wait_for(task, 4)
-        assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None, "retired result deleted replacement's current repairs issue"
+        assert notification_id in hass.data.get(persistent_notification.DOMAIN, {}), (
+            "retired result deleted replacement's current auth notification"
+        )
     finally:
         release.set()
         await asyncio.wait_for(task, 4)

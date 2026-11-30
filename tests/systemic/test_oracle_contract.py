@@ -296,6 +296,13 @@ def test_i9_requires_timer_dispatch_not_direct_call() -> None:
     assert violations_direct[0].code == ViolationCode.I9
     assert "direct_coordinator_call" in violations_direct[0].message
 
+    # Case C: Obsolete repair issue alone never satisfies I9 without a reauth flow
+    issue_only_violations = oracle.evaluate_i9(
+        {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": True}
+    )
+    assert len(issue_only_violations) == 1
+    assert issue_only_violations[0].code == ViolationCode.I9
+
 
 def test_i12_checks_both_series_and_journal() -> None:
     """I12 compares both series and journal state around auth failure."""

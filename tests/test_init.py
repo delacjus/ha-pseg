@@ -299,6 +299,59 @@ async def test_async_setup_registers_set_cost_mode_service(hass: HomeAssistant) 
     assert hass.services.has_service(DOMAIN, "set_cost_mode")
 
 
+async def test_backfill_service_auth_expiry_runs_remaining_entries_and_starts_reauth(
+    hass: HomeAssistant,
+) -> None:
+    """Auth expiry in one entry's backfill starts its reauth while running remaining entries."""
+    from homeassistant.components import persistent_notification
+
+    from custom_components.pseg.coordinator import PsegDataUpdateCoordinator
+    from custom_components.pseg.pseg_client import PsegClient, PsegOktaSessionExpired
+
+    assert await async_setup(hass, {}) is True
+    entry1 = MockConfigEntry(
+        domain=DOMAIN, version=2, unique_id="111", data={CONF_OKTA_COOKIES: "idx=one"}
+    )
+    entry2 = MockConfigEntry(
+        domain=DOMAIN, version=2, unique_id="222", data={CONF_OKTA_COOKIES: "idx=two"}
+    )
+    entry1.add_to_hass(hass)
+    entry2.add_to_hass(hass)
+
+    client1 = PsegClient(okta_cookies="idx=one")
+    coord1 = PsegDataUpdateCoordinator(hass, client1, dict(entry1.data), config_entry=entry1)
+    coord2 = MagicMock()
+    coord2.async_backfill_history = AsyncMock(return_value=7)
+    hass.data[DOMAIN] = {entry1.entry_id: coord1, entry2.entry_id: coord2}
+
+    with (
+        patch.object(
+            client1, "fetch_history_range", side_effect=PsegOktaSessionExpired("backfill expired")
+        ),
+        pytest.raises(HomeAssistantError, match="1 of 2"),
+    ):
+        await hass.services.async_call(
+            DOMAIN,
+            "backfill_history",
+            {"start_date": "2026-01-01", "end_date": "2026-01-10"},
+            blocking=True,
+        )
+    await hass.async_block_till_done()
+
+    coord2.async_backfill_history.assert_awaited_once_with(
+        start_date="2026-01-01", end_date="2026-01-10"
+    )
+    assert coord1.auth_required is True
+    assert f"pseg_reauth_{entry1.entry_id}" in hass.data.get(persistent_notification.DOMAIN, {})
+    flows = [
+        f
+        for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if f["context"]["source"] == "reauth"
+    ]
+    assert [f["context"]["entry_id"] for f in flows] == [entry1.entry_id]
+
+
+
 async def test_set_cost_mode_nonadmin_unauthorized(hass: HomeAssistant) -> None:
     """Calling set_cost_mode from a non-admin context raises Unauthorized."""
     from homeassistant.core import Context

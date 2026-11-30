@@ -317,6 +317,8 @@ async def test_corrupt_budget_prompts_the_normal_reauth_flow(hass):
         await coord.async_refresh()
         await hass.async_block_till_done()
 
+        from homeassistant.components import persistent_notification
+
         assert coord.auth_required is True
         assert coord.status == "auth_required"
         flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
@@ -324,7 +326,10 @@ async def test_corrupt_budget_prompts_the_normal_reauth_flow(hass):
         issue = ir.async_get(hass).async_get_issue(
             DOMAIN, REAUTH_ISSUE.format(entry_id=entry.entry_id)
         )
-        assert issue is not None
+        assert issue is None
+        assert f"pseg_reauth_{entry.entry_id}" in hass.data.get(
+            persistent_notification.DOMAIN, {}
+        )
         # Fail closed: no automatic cookie renewal, and the corrupt value is untouched.
         assert portal.home_gets() == 0
         assert coord._renewal_admission.uncertain is True

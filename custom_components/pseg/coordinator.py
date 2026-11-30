@@ -578,17 +578,9 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
 
         if expired or self.client.okta_session_expired_at:
-            if not self.auth_required:
-                self.auth_required = True
-                self.status = "auth_required"
-                self._log_auth_failure("keepalive")
-                self._raise_auth_issues("Authentication expired during background keepalive")
-                # Same outcome as a poll raising ConfigEntryAuthFailed: ask the user now
-                # instead of waiting up to a full poll interval. Guarded by auth_required so
-                # it fires once per expiry; HA also refuses a second concurrent reauth flow.
-                if self.config_entry:
-                    self.config_entry.async_start_reauth(self.hass)
-                self.async_update_listeners()
+            self._mark_auth_expired_and_start_reauth(
+                "keepalive", "Authentication expired during background keepalive"
+            )
             return
 
         if recovered and (self.auth_required or self.status == "auth_required"):
@@ -855,14 +847,32 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 gap,
             )
 
+    def _mark_auth_expired_and_start_reauth(self, source: str, err_msg: str) -> None:
+        """Record terminal auth expiry, notify, and start HA's built-in reauth flow once."""
+        if self._is_stale() or self.auth_required:
+            return
+        self.auth_required = True
+        self.status = "auth_required"
+        self._log_auth_failure(source)
+        self._raise_auth_issues(err_msg)
+        # Same outcome as a poll raising ConfigEntryAuthFailed: ask the user now
+        # instead of waiting up to a full poll interval. Guarded by auth_required so
+        # it fires once per expiry; HA also refuses a second concurrent reauth flow.
+        if self.config_entry:
+            self.config_entry.async_start_reauth(self.hass)
+        self.async_update_listeners()
+
     def _raise_auth_issues(self, err_msg: str) -> None:
-        """Raise persistent notification and repairs issue when authentication is required."""
+        """Raise persistent notification and clear any legacy repair issue."""
+        if self._is_stale():
+            return
         entry_id = self.config_entry.entry_id if self.config_entry else "default"
         _LOGGER.debug("Raising PSE&G auth issue: %s", err_msg)
         msg = (
             f"{self._auth_failure_detail()} "
-            "Please go to **Settings > Devices & Services > PSE&G**, open the entry, "
-            "and follow the **Re-authenticate** prompt. If PSE&G asks for a CAPTCHA, "
+            "Please go to "
+            "[Settings > Devices & Services > PSE&G](/config/integrations/integration/pseg), "
+            "open the entry, and follow the **Re-authenticate** prompt. If PSE&G asks for a CAPTCHA, "
             "the prompt walks you through solving it in your browser."
         )
         persistent_notification.async_create(
@@ -872,16 +882,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             notification_id=f"pseg_reauth_{entry_id}",
         )
         if self.config_entry:
-            ir.async_create_issue(
+            ir.async_delete_issue(
                 self.hass,
                 DOMAIN,
                 f"reauth_required_{entry_id}",
-                # No repairs.py flow: the fix is the reauth flow HA already offers.
-                is_fixable=False,
-                is_persistent=False,
-                severity=ir.IssueSeverity.ERROR,
-                translation_key="reauth_required",
-                data={"entry_id": entry_id},
             )
 
     def _get_meter_id(self, data: dict[str, Any] | None = None) -> str:
@@ -1702,6 +1706,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     end_date_str,
                     90,
                 )
+            except PsegOktaSessionExpired as err:
+                if not self._is_stale():
+                    self._mark_auth_expired_and_start_reauth("backfill", str(err))
+                raise
             finally:
                 # Auth-only handoff: a backfill's token GET can complete a bounded
                 # renewal, and its jar must survive a later chart failure or a stop.

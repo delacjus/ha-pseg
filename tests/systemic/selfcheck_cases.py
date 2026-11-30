@@ -646,12 +646,12 @@ async def run_selfcheck_case(
         elif case_id == "stale_issue_dismissal":
             if active:
                 v = oracle.evaluate_i9(
-                    {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": False}
+                    {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": True}
                 )
                 oracle.violations.extend(v)
             else:
                 v = oracle.evaluate_i9(
-                    {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": True}
+                    {"auth_loss": True, "has_reauth_flow": True}
                 )
                 oracle.violations.extend(v)
             observed_before = False

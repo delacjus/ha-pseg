@@ -318,7 +318,7 @@ class Oracle:
                         self.evaluate_i9({"transient_retry": True, "dispatched_via_timer": False})
                     )
 
-                # Check missing reauth flows/issues on auth failure
+                # Check missing reauth flows on auth failure (obsolete issues alone cannot satisfy I9)
                 is_auth_failure = (
                     step_tag == "failure"
                     or (coord is not None and getattr(coord, "auth_required", False))
@@ -330,14 +330,12 @@ class Oracle:
                 )
                 if is_auth_failure and snap is not None:
                     has_flow = bool(snap.flows)
-                    has_issue = bool(snap.issues)
-                    if not has_flow and not has_issue:
+                    if not has_flow:
                         violations_found.extend(
                             self.evaluate_i9(
                                 {
                                     "auth_loss": True,
                                     "has_reauth_flow": False,
-                                    "has_repair_issue": False,
                                 }
                             )
                         )
@@ -1094,7 +1092,7 @@ class Oracle:
         self,
         facts: Mapping[str, Any],
     ) -> list[Violation]:
-        """I9: Transient gives scheduled timer retry; auth loss yields reauth flow/issue.
+        """I9: Transient gives scheduled timer retry; auth loss yields a reauth flow.
 
         Must prove timer callback actually dispatched through real scheduler.
         """
@@ -1116,9 +1114,8 @@ class Oracle:
 
         if is_auth_loss:
             has_flow = facts.get("has_reauth_flow", False)
-            has_issue = facts.get("has_repair_issue", False)
-            if not has_flow and not has_issue:
-                reasons.append("missing_reauth_flow_or_issue")
+            if not has_flow:
+                reasons.append("missing_reauth_flow")
 
         if not reasons:
             return []

@@ -256,7 +256,7 @@ async def run_scenario_probe(
                     "oracle_rows_equal": before.rows == after.rows,
                 }
             elif scenario == "missing_reauth":
-                bad = not after.flows and not after.issues
+                bad = not after.flows
                 facts = {"flows": len(after.flows), "issues": len(after.issues)}
             elif scenario == "untyped":
                 bad = type(driver.coordinator.last_exception).__name__ == "ValueError"
