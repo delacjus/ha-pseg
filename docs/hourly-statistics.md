@@ -172,20 +172,19 @@ The integration reconciles them together after consumption and cost. It uses
 one journal from a common first day and replays an interrupted write before
 the next import. Only series with changed rows enter the journal.
 
-- A day without compensation is priced once, at that day's estimated import
-  rate: stored cost divided by stored kWh for the same New York day, taken from
-  either one midnight row in both series or the complete hourly set in both,
-  with positive kWh and dollars. That snapshot is read under the entry lock
+- For a day without compensation, use the stored cost divided by the stored kWh
+  for the same New York day. Both series must have a midnight row or the complete
+  hourly set, and both day totals must be positive. Read that snapshot under the entry lock
   after any pending journal is settled and before the same run writes
   consumption or cost, so a backfill that re-estimates cost at today's rate
   cannot change the rate used for those days. Any other day uses the configured
   price per kWh, read once per import (0 is allowed).
-- A day that already has compensation keeps it: the same export keeps the exact
-  stored rows; the same quantity promoted from daily to hourly keeps the exact
-  stored dollar total, split over the hours in proportion to kWh (six-decimal
-  parts that add up exactly); a real kWh correction is priced at the day's own
-  stored dollars per stored kWh. A zero-export, zero-dollar day stays zero until
-  positive export arrives, which is then priced like a new day.
+- Unchanged export keeps the exact stored compensation rows. An unchanged
+  quantity promoted from daily to hourly keeps the stored dollar total. The
+  integration splits the total across hours in proportion to kWh and allocates
+  the rounding remainder at six decimals. A real kWh correction uses the day's
+  stored dollars per stored kWh. A zero-export, zero-dollar day is priced like
+  a new day if positive export arrives.
 - If the stored export and compensation rows of a day do not line up (different
   starts, negative or missing values), the stored compensation is kept and the
   log says `PSE&G export compensation: N day(s) kept their stored estimate`.
@@ -193,7 +192,7 @@ the next import. Only series with changed rows enter the journal.
   is repaired.
 - A recorder read error while taking the rate snapshot stops the export family
   for that run (`Could not read the gross statistics that price export
-  compensation`); consumption and cost still import.
+  compensation`). Consumption and cost can still import.
 - Portal cost evidence and the dollar figure on an incoming daily record are
   never used.
 
@@ -215,17 +214,15 @@ replaced`. Nothing is left pending, so consumption and cost keep importing. The
 integration never deletes recorder rows; to let those days import again, the
 stray row has to be removed from the recorder by hand, after a backup.
 
-To roll back a release that added this statistic: pause imports as above, back up
+To roll back solar statistics, pause imports as above, back up
 the recorder and `.storage/pseg.statistics.<entry_id>`, and if **Download
 diagnostics** shows `statistics.pending_recovery: true`, resume imports on the
 current release until it reads `false` (the pending export rows are then
-settled), pause again, and only then downgrade. An older release cannot replay an
-export journal, and a release without compensation cannot replay one that holds
-compensation rows: settle it on the current release first. Leave the recorded
-export and compensation rows in place; remove any Energy Dashboard selection of
-them yourself if you stop using them. A wrong estimate only affects the
-compensation statistic; correcting or removing it needs a recorder backup and a
-plan scoped to that one ID.
+settled), pause again, and only then downgrade. Journal replay requires a
+release that recognizes all IDs in the pending mutation. Leave the recorded
+export and compensation rows in place and remove any Energy dashboard
+selections if you stop using them. To correct or remove estimated compensation,
+back up the recorder and scope the procedure to the compensation statistic ID.
 
 ## Troubleshooting
 
