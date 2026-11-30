@@ -347,7 +347,7 @@ def _flip_export_point(point: Any) -> Any:
     value = _finite_reading(point.get("y"))
     if value is None:
         return point
-    return {**point, "y": 0.0 - value}
+    return {**point, "y": 0 - point["y"]}
 
 
 def _group_and_select_series_pairs(
@@ -3019,6 +3019,10 @@ class PsegClient:
         needs positive interval-start evidence: both ``hs.start`` and ``hs.end`` must
         be timezone-aware and name ``[x, x+1h)``. Date-only or bare wall-clock labels
         are retained as unverified provenance, never as promotion evidence.
+
+        Identical readings for one meter and hour count once, and every copy
+        must prove its interval. Conflicting meter readings make the account
+        hour unknown. Distinct meters' contributions still sum.
         """
         if not isinstance(data, dict):
             raise PsegTransientError("No chart data returned for hourly statistics.")
@@ -3039,6 +3043,7 @@ class PsegClient:
         label_ok: dict[datetime, bool | None] = {}
         interval_ok: dict[datetime, bool] = {}
         interval_reason: dict[datetime, str | None] = {}
+        conflicts: set[datetime] = set()
         validated_series: list[tuple[str, str, dict[str, Any]]] = []
         invalid = 0
 
@@ -3062,27 +3067,21 @@ class PsegClient:
             if selected is None:
                 continue
             raw_points = selected.get("data")
+            meter_readings: dict[datetime, int | float] = {}
 
             for point in raw_points or []:
                 if not isinstance(point, dict):
                     invalid += 1
                     continue
-                x = point.get("x")
-                y = _finite_reading(point.get("y"))
+                raw_reading = point.get("y")
+                y = _finite_reading(raw_reading)
                 if y is None or y < 0:
                     invalid += 1
                     continue
-                if (
-                    isinstance(x, bool)
-                    or not isinstance(x, (int, float))
-                    or not math.isfinite(x)
-                ):
-                    invalid += 1
-                    continue
-                timestamp = float(x)
+                timestamp = _finite_reading(point.get("x"))
                 # Milliseconds between 2001 and 2096. A seconds value, a label-only
                 # point or a missing x is not silently reinterpreted.
-                if not 1e12 <= timestamp <= 4e12:
+                if timestamp is None or not 1e12 <= timestamp <= 4e12:
                     invalid += 1
                     continue
                 start, wall_status = ny_wall_ms_to_utc(timestamp)
@@ -3094,12 +3093,15 @@ class PsegClient:
                     invalid += 1
                     continue
 
-                # Sum across meter series: a meter swap can split one hour between
-                # the old and new meter, exactly like the daily aggregator does.
-                totals[start] = totals.get(start, 0.0) + float(y)
-                contributors = hour_meters.setdefault(start, [])
-                if meter_id not in contributors:
-                    contributors.append(meter_id)
+                # Compare raw numbers before rounding. A conflicting reading
+                # makes even the sum across meters unknown for this hour.
+                if start not in meter_readings:
+                    meter_readings[start] = raw_reading
+                    totals[start] = totals.get(start, 0.0) + y
+                    hour_meters.setdefault(start, []).append(meter_id)
+                elif meter_readings[start] != raw_reading:
+                    conflicts.add(start)
+                    continue
                 header = point.get("hs")
                 start_label = header.get("start") if isinstance(header, dict) else None
                 end_label = header.get("end") if isinstance(header, dict) else None
@@ -3195,7 +3197,7 @@ class PsegClient:
                 },
                 contributing_meter_ids=hour_meters.get(start, ()),
             )
-            for start in sorted(totals)
+            for start in sorted(totals.keys() - conflicts)
         ]
         contributing_ids = _contributing_meter_ids(records)
         return {
@@ -3216,10 +3218,10 @@ class PsegClient:
 
         Runs after :meth:`_parse_hourly_chart` accepted the same payload, so the
         meter containers are already validated. Each meter's export sibling is
-        sign-flipped and parsed by the delivered parser one point at a time (see
-        :meth:`_parse_export_points`), so every point meets the same x, DST, label
-        and interval rules and a repeated hour is never summed. An hour is known
-        only when every meter that delivered in it also reported export for it;
+        sign-flipped and parsed by the delivered parser (see
+        :meth:`_parse_export_points`), so every point meets the same x, DST, label,
+        interval and repeat rules. An hour is known only when every meter that
+        delivered in it also reported export for it;
         otherwise it is unknown, never zero. Returns ``{}`` when no meter carries
         export.
         """
@@ -3274,26 +3276,9 @@ class PsegClient:
     def _parse_export_points(
         self, name: str, points: list[Any]
     ) -> dict[datetime, dict[str, Any]]:
-        """Parse one meter's sign-flipped export points into one reading per hour.
-
-        Each point goes through the delivered hourly parser on its own, so every
-        point meets the same x, DST, label and interval rules and a repeated hour
-        is seen instead of summed. An identical repeat counts once, and its
-        provenance must hold for every copy. Conflicting readings for one meter
-        and hour leave that hour unknown (so its day cannot promote), as the daily
-        path refuses to choose between conflicting readings for one day.
-        """
-        seen: dict[datetime, list[dict[str, Any]]] = {}
-        for point in points:
-            parsed = self._parse_hourly_chart({"Data": {"series": [{"name": name, "data": [point]}]}})
-            for record in parsed["hourly_records"]:
-                seen.setdefault(record["start"], []).append(record)
-        hours: dict[datetime, dict[str, Any]] = {}
-        for start, parts in seen.items():
-            if any(part["kwh"] != parts[0]["kwh"] for part in parts):
-                continue
-            hours[start] = {"start": start, "kwh": parts[0]["kwh"], **_combined_provenance(parts)}
-        return hours
+        """Apply the same hourly point and repeat checks to one export meter."""
+        parsed = self._parse_hourly_chart({"Data": {"series": [{"name": name, "data": points}]}})
+        return {record["start"]: record for record in parsed["hourly_records"]}
 
     @staticmethod
     def _pair_return_hours_with_daily(
@@ -3355,7 +3340,7 @@ class PsegClient:
         totals: dict[str, float] = {}
         day_meters: dict[str, list[str]] = {}
         active_name: str | None = None
-        active_x = -1
+        active_x = -1.0
         meter_ids: list[str] = []
         validated_series: list[tuple[str, str, dict[str, Any]]] = []
         for s in series_list:
@@ -3416,13 +3401,10 @@ class PsegClient:
                     contributors.append(meter_id)
                 if active_name is None:
                     active_name = name
-                x = pt.get("x")
-                if (
-                    isinstance(x, (int, float))
-                    and not isinstance(x, bool)
-                    and math.isfinite(x)
-                    and x > active_x
-                ):
+                # The daily label identifies the reading. A usable x only
+                # determines which meter reported the most recent reading.
+                x = _finite_reading(pt.get("x"))
+                if x is not None and x > active_x:
                     active_x, active_name = x, name
 
         records: list[dict[str, Any]] = []
@@ -3483,14 +3465,8 @@ class PsegClient:
 
         latest_temp = temp_pts[-1] if temp_pts and isinstance(temp_pts[-1], dict) else {}
         temp_range = latest_temp.get("tr", "")
-        temp_y = latest_temp.get("y")
-        temp_avg = (
-            round(float(temp_y), 1)
-            if isinstance(temp_y, (int, float))
-            and not isinstance(temp_y, bool)
-            and math.isfinite(temp_y)
-            else None
-        )
+        temp_y = _finite_reading(latest_temp.get("y"))
+        temp_avg = round(temp_y, 1) if temp_y is not None else None
 
         return {
             "meter": meter_name,

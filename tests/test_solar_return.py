@@ -461,9 +461,10 @@ def test_identical_repeat_with_a_wrong_label_leaves_the_hour_unproven() -> None:
     assert not check.complete
 
 
-def test_conflicting_repeated_export_hour_is_unknown_and_never_promotes() -> None:
-    """0.01 and 0.03 for one meter and hour: neither, nor their sum, is the reading."""
-    result = _repeat_poll(_hour(DAY, 5, -0.03))
+@pytest.mark.parametrize("repeat_kwh", [-0.03, -0.0100002])
+def test_conflicting_repeated_export_hour_is_unknown_and_never_promotes(repeat_kwh: float) -> None:
+    """Distinct raw export readings conflict even when their rounded values match."""
+    result = _repeat_poll(_hour(DAY, 5, repeat_kwh))
 
     export = result["return_hourly_records"]
     starts = expected_hour_starts(DAY)
@@ -473,6 +474,75 @@ def test_conflicting_repeated_export_hour_is_unknown_and_never_promotes() -> Non
     assert not check.complete
     assert [r["kwh"] for r in result["hourly_records"]] == [0.5] * 24
     assert result["history_14d"][0]["return_kwh"] == 0.24
+
+
+def test_identical_delivered_repeat_counts_once_and_requires_every_label() -> None:
+    client = PsegClient(price_per_kwh=0.2)
+    delivered = _hourly(NAME, dict.fromkeys(range(24), 0.01))
+    repeat = _hour(DAY, 5, 0.01)
+    delivered["data"].append(repeat)
+
+    parsed = client._parse_hourly_chart(_payload(delivered))
+    assert [r["kwh"] for r in parsed["hourly_records"]] == [0.01] * 24
+    assert validate_hourly_days(
+        parsed["hourly_records"], {DAY: 0.24}, datetime.now(UTC), days=[DAY]
+    )[DAY].complete
+
+    repeat["hs"] = _hour(DAY, 6, 0.01)["hs"]
+    parsed = client._parse_hourly_chart(_payload(delivered))
+    hour = parsed["hourly_records"][5]
+    assert (hour["kwh"], hour["interval_ok"], hour["label_ok"]) == (0.01, False, False)
+    assert not validate_hourly_days(
+        parsed["hourly_records"], {DAY: 0.24}, datetime.now(UTC), days=[DAY]
+    )[DAY].complete
+
+
+@pytest.mark.parametrize("repeat_kwh", [0.03, 0.0100002])
+def test_conflicting_delivered_repeat_omits_the_account_hour(repeat_kwh: float) -> None:
+    first = _hourly(NAME, dict.fromkeys(range(24), 0.01))
+    first["data"].extend([_hour(DAY, 5, repeat_kwh), _hour(DAY, 5, 0.01)])
+    second_name = "Meter #67890 (Residential Service (RS))"
+    second = _hourly(second_name, dict.fromkeys(range(24), 0.03))
+    daily = _payload(_daily(NAME, {"10/20/2026": 0.24}), _daily(second_name, {"10/20/2026": 0.72}))
+    parsed, _ = _poll(daily, _payload(first, second))
+
+    records = parsed["hourly_records"]
+    starts = expected_hour_starts(DAY)
+    assert [r["start"] for r in records] == starts[:5] + starts[6:]
+    assert all(r["kwh"] == 0.04 and r.contributing_meter_ids == ("12345", "67890") for r in records)
+    check = validate_hourly_days(records, {DAY: 0.96}, datetime.now(UTC), days=[DAY])[DAY]
+    assert (check.complete, check.reason) == (False, "missing_hours")
+    assert parsed["history_14d"][0]["kwh"] == 0.96
+
+
+@pytest.mark.parametrize("leg", ["daily", "hourly"])
+def test_oversized_timestamp_in_selected_delivered_series(leg: str) -> None:
+    old = _daily(NAME, {"10/19/2026": 2.0})
+    new_name = "Meter #67890 (Residential Service (RS))"
+    new = _daily(new_name, {"10/20/2026": 12.0, "10/21/2026": 3.0})
+    delivered = _hourly(new_name, _delivered_hours())
+    if leg == "daily":
+        old["data"][0]["x"] = 10**309
+    else:
+        delivered["data"].append({**_hour(DAY, 5, 99.0), "x": 10**309})
+
+    parsed, _ = _poll(_payload(old, new), _payload(delivered))
+
+    assert parsed["meter"] == new_name
+    assert [r["kwh"] for r in parsed["history_14d"]] == [2.0, 12.0, 3.0]
+    assert [r["kwh"] for r in parsed["hourly_records"]] == [0.5] * 24
+    direct = PsegClient(price_per_kwh=0.2)._parse_hourly_chart(_payload(delivered))
+    assert direct["hourly_invalid_points"] == (1 if leg == "hourly" else 0)
+
+
+def test_oversized_temperature_reading_leaves_daily_usage_available() -> None:
+    daily = _solar_daily()
+    daily["Data"]["series"][-1]["data"][0]["y"] = 10**309
+
+    parsed, _ = _poll(daily, _solar_hourly())
+
+    assert parsed["temperature_avg"] is None
+    assert parsed["history_14d"][0]["kwh"] == 12.0
 
 
 def test_invalid_date_negative_is_not_daily_export_sign_evidence() -> None:

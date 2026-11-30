@@ -325,8 +325,8 @@ def test_extra_hours_from_next_day_rejected(uninitialized_client: PsegClient) ->
     assert val.reason == "unexpected_start"
 
 
-def test_duplicate_hour_single_series_conserved_sum(uninitialized_client: PsegClient) -> None:
-    """Verify duplicate x in single series sums kwh cleanly when total is conserved."""
+def test_identical_duplicate_hour_single_series_promotes_once(uninitialized_client: PsegClient) -> None:
+    """An identical repeat leaves the original hour and the daily total intact."""
     day = EDT_REFERENCE_DAY
     points = make_anomaly_points(day, "duplicate_hour", kwh_per_hour=1.0)
 
@@ -335,6 +335,7 @@ def test_duplicate_hour_single_series_conserved_sum(uninitialized_client: PsegCl
 
     assert len(parsed["hourly_records"]) == 24
     assert parsed["hourly_invalid_points"] == 0
+    assert all(record["kwh"] == 1.0 for record in parsed["hourly_records"])
 
     val = validate_hourly_day(day, parsed["hourly_records"], 24.0, FAR_FUTURE_NOW)
     assert val.complete is True
@@ -818,6 +819,10 @@ def test_interval_matrix_coverage_anomalies_and_orders(
         s2 = {"name": "Meter #2", "data": pts2}
         series = [s1, s2] if order == "forward" else [s2, s1]
         daily_total = round(sum(p["y"] for p in pts1) + sum(p["y"] for p in pts2), 4)
+
+    if anomaly == "duplicate_hour":
+        # The extra copy does not change the authoritative one kWh per hour.
+        daily_total = float(expected_hours)
 
     payload = {"Data": {"series": series}}
     parsed = uninitialized_client._parse_hourly_chart(payload)

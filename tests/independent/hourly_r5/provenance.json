@@ -39,7 +39,8 @@
   "expected_collection": 60,
   "transformation_rationale": [
     "Preserve assertion ASTs; normalize imports to tests.independent.hourly_r5.test_independent_hourly_r5 and tests.test_statistics_recorder; override root _real_pseg_statistics_writes fixture by name to prevent double-wrapping Store._async_write_data; adapt input timestamps in test_interval_evidence_all_day_lengths for aware_valid to America/New_York wall-clock hour start encoded as UTC ms per v1.6.0 contract (KB 5e0c2b1a-7f3d-4a91-9c2e-20261025a001, 7a31c9d4-2e8b-4f6a-b1d0-20261025a002)",
-    "Parent-approved v1.6.0 contract supersession of test_interval_evidence_all_day_lengths: contract-correct x for all label variants and declared (complete, reason) table; see PROVENANCE.md"
+    "Parent-approved v1.6.0 contract supersession of test_interval_evidence_all_day_lengths: contract-correct x for all label variants and declared (complete, reason) table; see PROVENANCE.md",
+    "Hourly repeat contract supersession of test_interval_evidence_all_day_lengths: use equal readings at the repeated fall-back wall-clock start so the probe keeps both labels and still tests DST ambiguity. Assertions and expected outcomes are preserved; see PROVENANCE.md. Pending parent review."
   ],
   "promoted_files": [
     {
@@ -60,7 +61,7 @@
     },
     {
       "relative_path": "test_independent_hourly_r5.py",
-      "sha256": "cfa23bf89e42be3723c192b8b9974c918b669d144ee9c8defeaa3b4429734648"
+      "sha256": "4318253d1fa6bece1e0c6a79edb2817c3682d44f0b620165d03daa4020adbab7"
     }
   ]
 }

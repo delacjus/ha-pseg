@@ -235,9 +235,9 @@ def test_parser_ambiguity_precedes_aware_proof():
     points = make_case_points(day, CASES_BY_ID["exact_both_aware_valid"])
     assert len(points) == 25 and sum(point["y"] for point in points) == 25.0
     parsed = _parse([{"name": "Meter #1", "data": points}])
-    records = _assert_conserved(parsed, 24, 25.0)
+    records = _assert_conserved(parsed, 24, 24.0)
     # Raw repeated 01:00 intentionally collapses. Inspect its proof before coverage.
-    assert records[1]["kwh"] == 2.0
+    assert records[1]["kwh"] == 1.0
     assert records[1]["interval_reason"] == "dst_ambiguous", "Parser ambiguity reason assertion"
     assert records[1]["interval_ok"] is False
     result = validate_hourly_day(day, records, 25.0, NOW)

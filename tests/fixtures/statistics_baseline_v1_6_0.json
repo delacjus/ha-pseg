@@ -405,6 +405,12 @@
           "new_sha256": "ed3d9a3033a1c8d2901bcdef1c2e5b39e7a3d09709e894187aa618a92e3fde0d",
           "evidence": "A1 delivered-series selection: select the delivered series per meter's exact-name group via _group_and_select_delivered_series after validating every meter-series container, leaving downstream point/date/DST/label validation untouched; point readings go through _finite_reading so an int beyond float range counts as one invalid point instead of raising OverflowError.",
           "reviewer": "Codex gpt-6.2-sol review R3 APPROVE at 7a49f6d (KB 08764a44-4fc2-4c44-9a1b-202611290004)"
+        },
+        {
+          "old_sha256": "8f2be174584fe6bd128ce165cfaf57b2d864ae5b358d151b39336cfdc5a506d4",
+          "new_sha256": "7a9d64da982ef4a937f3fa5144775d36e454c3335565f69a54877f6d840f27f7",
+          "evidence": "Identical same-meter hours count once with all provenance retained. Different raw readings at the same meter start leave the account hour unknown. Export uses the same rules. Oversized x values count as invalid points without aborting the chart. A synthetic 25-point fall-back day with two different readings at the repeated 01:00 now drops that hour (reason missing_hours instead of dst_ambiguous); the day stays daily either way and the portal sends 24 merged points.",
+          "reviewer": "Claude opus-5-5 review R1 APPROVE at 87c3709 (KB 8a0f3e7c-2b1d-4c5e-9f6a-7d3b2e1c0a94)"
         }
       ]
     }

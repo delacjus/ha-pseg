@@ -1728,6 +1728,39 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if day is not None:
                     protected.add(day)
 
+        # An off-grid start cannot be overwritten. An on-grid row without a
+        # state can be repaired by a trusted replacement at that exact start.
+        # Freeze both series through the last day with a row we cannot re-chain.
+        replaced_starts = {ny_midnight_utc(day) for day in daily.keys() - protected}
+        replaced_starts.update(
+            record["start"] for check in complete.values() for record in check.records
+        )
+        frozen = unreplaceable_days(existing_consumption, replaced_starts) | unreplaceable_days(
+            existing_cost, replaced_starts
+        )
+        if frozen:
+            last_frozen = max(frozen)
+            _LOGGER.warning(
+                "PSE&G gross statistics: %d day(s) hold stored rows that cannot be "
+                "replaced (off the hourly grid or without a state); consumption and "
+                "cost for those days and all earlier days were kept unchanged",
+                len(frozen),
+            )
+            daily = {day: item for day, item in daily.items() if day > last_frozen}
+            complete = {day: check for day, check in complete.items() if day > last_frozen}
+            if not daily and not complete:
+                self._log_hourly_outcome(validations, {})
+                return
+            first_start = min(ny_midnight_utc(day) for day in daily.keys() | complete.keys())
+            existing_consumption = [row for row in existing_consumption if row[0] >= first_start]
+            existing_cost = [row for row in existing_cost if row[0] >= first_start]
+            prior_consumption = await _async_get_last_stat_before(
+                self.hass, consumption_statistic_id, first_start
+            )
+            prior_cost = await _async_get_last_stat_before(self.hass, cost_statistic_id, first_start)
+            if not self._can_mutate_statistics():
+                return
+
         promoted_totals: dict[date, float] = {
             day: info["total_kwh"] for day, info in detected.items()
         }
@@ -1859,6 +1892,12 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         if not self._can_mutate_statistics():
             return
+        try:
+            _prepare_journal_mutation(mutation)
+        except PsegStatisticsError as err:
+            raise PsegStatisticsError(
+                "The gross statistics mutation is not replayable; nothing was journaled or written"
+            ) from err
         try:
             mutation_id = await self._stats_state.async_begin(mutation)
         except Exception as err:

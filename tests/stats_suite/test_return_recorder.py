@@ -36,6 +36,7 @@ from custom_components.pseg.coordinator import (
     PsegStatisticsConflictError,
     PsegStatisticsError,
     _return_statistic_metadata,
+    _statistic_metadata,
 )
 from custom_components.pseg.pseg_client import PsegClient
 from custom_components.pseg.statistics_hourly import (
@@ -114,7 +115,7 @@ def _midnight(day: str) -> datetime:
     return ny_midnight_utc(date.fromisoformat(day))
 
 
-async def _rows(hass: HomeAssistant, statistic_id: str) -> list[tuple[datetime, float, float]]:
+async def _rows(hass: HomeAssistant, statistic_id: str) -> list[tuple[datetime, float | None, float]]:
     result = await get_instance(hass).async_add_executor_job(
         statistics_during_period,
         hass,
@@ -126,12 +127,18 @@ async def _rows(hass: HomeAssistant, statistic_id: str) -> list[tuple[datetime, 
         {"sum", "state"},
     )
     return sorted(
-        (datetime.fromtimestamp(row["start"], UTC), float(row["state"]), float(row["sum"]))
+        (
+            datetime.fromtimestamp(row["start"], UTC),
+            None if row.get("state") is None else float(row["state"]),
+            float(row["sum"]),
+        )
         for row in result.get(statistic_id, [])
     )
 
 
-def _on(rows: list[tuple[datetime, float, float]], day: str) -> list[tuple[datetime, float, float]]:
+def _on(
+    rows: list[tuple[datetime, float | None, float]], day: str
+) -> list[tuple[datetime, float | None, float]]:
     return [row for row in rows if ny_day_of(row[0]) == date.fromisoformat(day)]
 
 
@@ -638,6 +645,88 @@ async def test_export_ids_are_scoped_to_each_account(hass) -> None:
 # HA's import API checks the hour in the caller's own offset: 10:00+05:30 passes
 # and is stored at hh:30 UTC, a start no hourly or daily export row can replace.
 KOLKATA = timezone(timedelta(hours=5, minutes=30))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    ("series_index", "off_grid", "promote"),
+    [(0, True, True), (1, True, False), (1, False, False)],
+    ids=["consumption-promotion", "cost-daily", "missing-cost-state"],
+)
+async def test_unreplaceable_gross_row_preserves_prefix_and_allows_next_import(
+    coord, hass, caplog: pytest.LogCaptureFixture, tmp_path: Path,
+    series_index: int, off_grid: bool, promote: bool,
+) -> None:
+    disk = tmp_path / "pseg.statistics.json"
+    coord._stats_state._store.__dict__["path"] = str(disk)
+    await coord.async_record_statistics(_recs("2026-10-01", 4, ret=None), meter_id="m1")
+    metadata = _statistic_metadata("m1")[series_index]
+    start = datetime(2026, 10, 2, 10, tzinfo=KOLKATA) if off_grid else datetime(
+        2026, 10, 2, 5, tzinfo=UTC
+    )
+    state = 0.5 if off_grid else None
+    total = 20.5 if series_index == 0 else 5.5
+    async_add_external_statistics(hass, metadata, [{"start": start, "state": state, "sum": total}])
+    await async_wait_recording_done(hass)
+    ids = (CONSUMPTION_ID, COST_ID)
+    before = {stat_id: await _rows(hass, stat_id) for stat_id in ids}
+    assert (start.astimezone(UTC), state, total) in before[ids[series_index]]
+
+    # Correct the daily range and try a complete promotion on the frozen day.
+    # Both series should keep the prefix and carry its last stored sum forward.
+    records = _recs("2026-10-01", 3, kwh=12.0, ret=None)
+    if not promote:
+        records.pop(1)
+    error = None
+    try:
+        await coord.async_record_statistics(
+            records,
+            meter_id="m1",
+            hourly_records=_export_hours("2026-10-02", 0.5) if promote else None,
+            hourly_granularity="hourly",
+        )
+    except PsegStatisticsError as err:
+        error = err
+    assert not coord._stats_state.has_pending()
+    assert error is None
+    assert json.loads(disk.read_text(encoding="utf-8"))["data"]["pending"] == {}
+    assert "PSE&G gross statistics" in caplog.text
+
+    await coord.async_record_statistics(_recs("2026-10-05", 1, ret=None), meter_id="m1")
+    assert not coord._stats_state.has_pending()
+    assert json.loads(disk.read_text(encoding="utf-8"))["data"]["pending"] == {}
+    for index, (stat_id, corrected, carried) in enumerate(
+        [(CONSUMPTION_ID, 12.0, 10.0), (COST_ID, 3.0, 2.5)]
+    ):
+        prefix = [row for row in before[stat_id] if row[0] < _midnight("2026-10-03")]
+        assert await _rows(hass, stat_id) == prefix + _daily_rows(
+            [("2026-10-03", corrected), ("2026-10-04", carried), ("2026-10-05", carried)],
+            prior=total if index == series_index else prefix[-1][2],
+        )
+
+
+@pytest.mark.slow
+async def test_full_gross_promotion_repairs_an_on_grid_missing_state(coord, hass, caplog) -> None:
+    day = "2026-10-02"
+    start = _midnight(day) + timedelta(hours=1)
+    consumption, cost = _statistic_metadata("m1")
+    for metadata in (consumption, cost):
+        async_add_external_statistics(hass, metadata, [{"start": start, "state": None, "sum": 0.0}])
+    await async_wait_recording_done(hass)
+    for statistic_id in (CONSUMPTION_ID, COST_ID):
+        assert await _rows(hass, statistic_id) == [(start, None, 0.0)]
+
+    await coord.async_record_statistics(
+        _recs(day, 1, kwh=12.0, ret=None), meter_id="m1",
+        hourly_records=_export_hours(day, 0.5), hourly_granularity="hourly",
+    )
+    starts = expected_hour_starts(date.fromisoformat(day))
+    for statistic_id, state in ((CONSUMPTION_ID, 0.5), (COST_ID, 0.125)):
+        assert await _rows(hass, statistic_id) == [
+            (hour, state, index * state) for index, hour in enumerate(starts, 1)
+        ]
+    assert not coord._stats_state.has_pending()
+    assert "PSE&G gross statistics" not in caplog.text
 
 
 async def _seed_off_grid_export(hass: HomeAssistant, day: date, state: float, total: float) -> None:
