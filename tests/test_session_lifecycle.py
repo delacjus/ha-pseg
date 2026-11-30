@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Generator
 import logging
 import threading
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
@@ -93,10 +93,15 @@ def setup_calls() -> Generator[dict[str, int]]:
 
 
 @pytest.fixture
-def portal() -> Generator[None]:
-    """Stub portal calls and statistics import."""
+def portal(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+    """Stub portal calls and statistics import.
+
+    fetch_energy_data goes through monkeypatch because a test also monkeypatches
+    it: one undo stack restores both in order. A patch.object here exited first,
+    and monkeypatch then put this stub back on the class for every later module.
+    """
+    monkeypatch.setattr(PsegClient, "fetch_energy_data", MagicMock(return_value=dict(DATA)))
     with (
-        patch.object(PsegClient, "fetch_energy_data", return_value=dict(DATA)),
         patch.object(PsegClient, "ensure_session", _successful_session),
         patch.object(PsegClient, "keepalive", return_value=True),
         patch(
