@@ -648,6 +648,10 @@ BASELINE_FAST = {
         47,
         "5292242acecdfc7459df1839dc4750778612440459a745ac5a7c37fae34cad36",
     ),
+    "tests/test_return_statistics.py": (
+        10,
+        "6cc53924b2482c785d31118c2e52b75930dc2b6ff43d96bb60987aa8a6b55063",
+    ),
     "tests/test_security_guards.py": (
         4,
         "1ee83a54c2d4d9bf01243041f829576d36c1bb7f923dc64b26d59f36ebbc96a9",
@@ -726,6 +730,7 @@ BASELINE_MODULE_MARKS = {
     "tests/stats_suite/test_interval_table.py": (),
     "tests/stats_suite/test_journal_metadata_recorder.py": (),
     "tests/stats_suite/test_reference_model.py": (),
+    "tests/stats_suite/test_return_recorder.py": (),
     "tests/stats_suite/test_store_schema.py": (),
     "tests/systemic/test_dispatch_fence.py": (),
     "tests/systemic/test_exit_checkpoint.py": (),
@@ -772,6 +777,7 @@ BASELINE_MODULE_MARKS = {
     "tests/test_release_check.py": (),
     "tests/test_release_snapshot.py": (),
     "tests/test_renewal_admission.py": (),
+    "tests/test_return_statistics.py": (),
     "tests/test_security_guards.py": (),
     "tests/test_service_type.py": (),
     "tests/test_session_lifecycle.py": (),

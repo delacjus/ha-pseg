@@ -144,6 +144,32 @@ both series and either commits the provenance or replays the same rows. Do not
 delete this file to "fix" a day; a repeated failure is a recorder problem, not a
 reason to clear history.
 
+Replay only accepts statistic ids it recognizes (`_energy_consumption`,
+`_energy_cost`, `_electricity_return`). A journal naming anything else is refused
+before any recorder write and stays pending; new imports wait behind it.
+
+### Solar export statistic
+
+Net-metered (solar) accounts also get `pseg:<meter_id>_electricity_return`:
+energy returned to the grid in kWh, as its own cumulative series next to the
+consumption and cost pair. It is reconciled after that pair under the same lock,
+with its own rows, promoted days and journal entry, so a problem with export
+never changes consumption or cost rows and never fails a poll (it is logged).
+A manual backfill still reports an export failure; running it again repairs the
+missing export rows without touching the consumption or cost rows already
+written. A day without a proven export reading is left as a gap, never imported
+as zero. Hourly export rows replace a day only under the same rules as
+consumption (closed, complete, labels proven, total within tolerance of the
+daily export).
+
+To roll back a release that added this statistic: pause imports as above, back up
+the recorder and `.storage/pseg.statistics.<entry_id>`, and if **Download
+diagnostics** shows `statistics.pending_recovery: true`, resume imports on the
+current release until it reads `false` (the pending export rows are then
+settled), pause again, and only then downgrade. An older release cannot replay an export journal.
+Leave the recorded export rows in place; remove any Energy Dashboard selection of
+the export statistic yourself if you stop using it.
+
 ## Troubleshooting
 
 | Symptom | Meaning | Action |

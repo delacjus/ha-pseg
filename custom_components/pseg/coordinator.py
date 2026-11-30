@@ -23,6 +23,7 @@ from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     statistics_during_period,
 )
+from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import CoreState, HomeAssistant
@@ -267,10 +268,19 @@ async def _async_wait_for_recorder_commit(hass: HomeAssistant) -> None:
     pre-import sums. The caller bounds it with RECORDER_COMMIT_TIMEOUT: it runs while
     the update/stats locks are held, and a broken recorder never runs the synchronize
     task, which would freeze polls and backfills forever.
+
+    A barrier task is always queued behind the import first: async_block_till_done
+    alone returns at once when the queue is empty, which is also true while the
+    recorder thread is still running an import it already took off the queue. A
+    lone single-series import (solar export, or a one-series journal replay) was
+    then read back before its commit.
     """
     instance = hass.data.get(DATA_INSTANCE)
     if instance is not None:
+        committed: asyncio.Future[None] = hass.loop.create_future()
+        instance.queue_task(SynchronizeTask(committed))
         await instance.async_block_till_done()
+        await committed
 
 
 def _canonical_records(entry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -344,12 +354,34 @@ def _statistic_metadata(
     )
 
 
+_RETURN_SUFFIX = "_electricity_return"
+
+
+def _return_statistic_metadata(clean_meter: str) -> StatisticMetaData:
+    """Return the metadata for one account's solar export (returned to grid) kWh.
+
+    A separate cumulative series next to the unchanged consumption/cost pair, keyed
+    by the same account id so several entries never share one export statistic.
+    """
+    return StatisticMetaData(
+        has_mean=False,
+        mean_type=StatisticMeanType.NONE,
+        has_sum=True,
+        name="PSE&G Electricity Returned to Grid",
+        source=DOMAIN,
+        statistic_id=f"{DOMAIN}:{clean_meter}{_RETURN_SUFFIX}",
+        unit_class="energy",
+        unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+    )
+
+
 # Journal replay resolves metadata only through this table of recognized suffixes,
 # longest first. An id outside it is refused before any recorder write: guessing
 # would replay rows under another series' name and unit.
 _STATISTIC_METADATA_BY_SUFFIX: tuple[tuple[str, Callable[[str], StatisticMetaData]], ...] = (
     ("_energy_consumption", lambda clean_meter: _statistic_metadata(clean_meter)[0]),
     ("_energy_cost", lambda clean_meter: _statistic_metadata(clean_meter)[1]),
+    (_RETURN_SUFFIX, _return_statistic_metadata),
 )
 _CLEAN_METER_RE = re.compile(r"[a-z0-9_]+")
 
@@ -410,6 +442,29 @@ def _normalise_daily(
             if not math.isfinite(cost):
                 continue
         daily[day] = {"kwh": kwh, "cost": cost}
+    return daily
+
+
+def _normalise_daily_return(records: list[dict[str, Any]]) -> dict[date, float]:
+    """Collect the optional daily export per New York day.
+
+    Only records carrying a finite, nonnegative ``return_kwh`` count. A day without
+    one is unknown export and is never imported as zero.
+    """
+    daily: dict[date, float] = {}
+    for record in records:
+        if not isinstance(record, dict) or "return_kwh" not in record:
+            continue
+        day = parse_day(record.get("date"))
+        value = record.get("return_kwh")
+        if day is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            kwh = float(value)
+        except OverflowError:
+            continue
+        if math.isfinite(kwh) and kwh >= 0:
+            daily[day] = kwh
     return daily
 
 
@@ -996,6 +1051,14 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
                 daily_records = data.get("daily_records") or data.get("history_14d") or []
                 hourly_records = data.get("hourly_records") or []
+                # Optional solar export: daily totals ride on the daily records as
+                # return_kwh; paired export hours arrive separately.
+                export_hourly = {
+                    "return_hourly_records": data.get("return_hourly_records") or [],
+                    "return_hourly_granularity": data.get(
+                        "return_hourly_granularity", "unavailable"
+                    ),
+                }
                 if daily_records:
                     meter_id = self._get_meter_id(data)
                     hourly_granularity = data.get("hourly_granularity", "unavailable")
@@ -1005,6 +1068,7 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             meter_id,
                             hourly_records,
                             hourly_granularity,
+                            **export_hourly,
                         )
                     else:
                         self._defer_statistics_until_started(
@@ -1012,6 +1076,7 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             meter_id,
                             hourly_records,
                             hourly_granularity,
+                            **export_hourly,
                         )
 
             if self._is_stale():
@@ -1108,8 +1173,17 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         meter_id: str,
         hourly_records: list[dict[str, Any]] | None = None,
         hourly_granularity: str = "unavailable",
+        *,
+        return_hourly_records: list[dict[str, Any]] | None = None,
+        return_hourly_granularity: str = "unavailable",
     ) -> None:
         """Import statistics; a failure is logged and never fails the poll."""
+        export_hourly: dict[str, Any] = {}
+        if return_hourly_records:
+            export_hourly = {
+                "return_hourly_records": return_hourly_records,
+                "return_hourly_granularity": return_hourly_granularity,
+            }
         try:
             if hourly_records:
                 await self.async_record_statistics(
@@ -1117,9 +1191,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     meter_id=meter_id,
                     hourly_records=hourly_records,
                     hourly_granularity=hourly_granularity,
+                    **export_hourly,
                 )
             else:
-                await self.async_record_statistics(records, meter_id=meter_id)
+                await self.async_record_statistics(records, meter_id=meter_id, **export_hourly)
         except Exception as stat_err:
             _LOGGER.warning("Could not record statistics into LTS: %s", stat_err)
 
@@ -1129,6 +1204,9 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         meter_id: str,
         hourly_records: list[dict[str, Any]] | None = None,
         hourly_granularity: str = "unavailable",
+        *,
+        return_hourly_records: list[dict[str, Any]] | None = None,
+        return_hourly_granularity: str = "unavailable",
     ) -> None:
         """Import after Home Assistant has started instead of during setup.
 
@@ -1141,7 +1219,12 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if self._is_stale() or not self.statistics_imports_enabled():
                 return
             await self._async_record_statistics_logged(
-                records, meter_id, hourly_records, hourly_granularity
+                records,
+                meter_id,
+                hourly_records,
+                hourly_granularity,
+                return_hourly_records=return_hourly_records,
+                return_hourly_granularity=return_hourly_granularity,
             )
 
         unsub = async_at_started(self.hass, _import_when_started)
@@ -1182,6 +1265,8 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         *,
         hourly_records: list[dict[str, Any]] | None = None,
         hourly_granularity: str = "unavailable",
+        return_hourly_records: list[dict[str, Any]] | None = None,
+        return_hourly_granularity: str = "unavailable",
     ) -> None:
         """Reconcile authoritative daily records and optional hourly points.
 
@@ -1189,6 +1274,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         always eligible for import; a closed hourly day is promoted only when it is
         complete, carries positive interval-start evidence and its total agrees with
         the daily total. A promoted day is never overwritten by a daily retry.
+
+        The optional solar export series (``return_kwh`` on daily records plus the
+        paired export hours) is reconciled after the gross pair under the same
+        lock, on its own rows and in its own journal mutation.
         """
         if not records and not hourly_records:
             return
@@ -1199,9 +1288,25 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         async with self._stats_lock:
             if not self._can_mutate_statistics():
                 return
-            await self._async_record_statistics_locked(
-                records, meter_id, hourly_records or [], hourly_granularity
-            )
+            gross_conflict: PsegStatisticsConflictError | None = None
+            try:
+                await self._async_record_statistics_locked(
+                    records, meter_id, hourly_records or [], hourly_granularity
+                )
+            except PsegStatisticsConflictError as err:
+                # Raised before any gross journal or write: export is independent
+                # and may still be reconciled; the gross conflict is re-raised.
+                gross_conflict = err
+            try:
+                await self._async_record_return_locked(
+                    records, meter_id, return_hourly_records or [], return_hourly_granularity
+                )
+            except Exception as export_err:
+                if gross_conflict is None:
+                    raise
+                raise gross_conflict from export_err
+            if gross_conflict is not None:
+                raise gross_conflict
 
     async def _async_record_statistics_locked(
         self,
@@ -1455,6 +1560,201 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             consumption_stats[0]["start"].isoformat(),
             consumption_stats[-1]["start"].isoformat(),
             clean_meter,
+        )
+
+    async def _async_record_return_locked(
+        self,
+        records: list[dict[str, Any]],
+        meter_id: str | None,
+        hourly_records: list[dict[str, Any]],
+        hourly_granularity: str,
+    ) -> None:
+        """Reconcile the optional solar export series; caller holds the entry lock.
+
+        The same model as the gross pair, evaluated only on export evidence: its
+        own first New York midnight and strictly-prior sum, its own stored rows,
+        its own pending/promoted/detected days and its own journal mutation. A
+        gross row never proves an export row exists, so a missing export day is
+        repaired independently, and nothing here can change the gross rows.
+        """
+        daily = _normalise_daily_return(records)
+        if not daily:
+            return
+        meter_id = meter_id or self._get_meter_id()
+        clean_meter = re.sub(r"[^a-z0-9_]+", "_", str(meter_id).lower()).strip("_") or "meter"
+        metadata = _return_statistic_metadata(clean_meter)
+        statistic_id = metadata["statistic_id"]
+        await self._stats_state.async_load()
+        if not self._can_mutate_statistics():
+            return
+        # Normally a no-op (the gross path recovered first); never write behind an
+        # unfinished mutation of either family.
+        await self._async_recover_pending()
+        if not self._can_mutate_statistics():
+            return
+
+        now = dt_util.utcnow()
+        validations = (
+            validate_hourly_days(hourly_records, daily, now, granularity=hourly_granularity)
+            if hourly_records
+            else {}
+        )
+        complete = {day: check for day, check in validations.items() if check.complete}
+        first_start = min(ny_midnight_utc(day) for day in daily)
+
+        prior = await _async_get_last_stat_before(self.hass, statistic_id, first_start)
+        existing = await _async_get_stats_from(self.hass, statistic_id, first_start)
+        if not self._can_mutate_statistics():
+            return
+
+        detected = detect_hourly_days(existing)
+        protected = self._stats_state.pending_days(statistic_id) | set(detected)
+        stored_totals = {day: info["total_kwh"] for day, info in detected.items()}
+        for key, info in self._stats_state.promoted(statistic_id).items():
+            day = parse_day(key)
+            if day is not None:
+                protected.add(day)
+                stored_totals.setdefault(day, float(info.get("total_kwh", 0.0)))
+
+        # A daily export retry may confirm a promoted day, never rewrite it; a
+        # material difference rejects the export import before any export write.
+        for day, kwh in daily.items():
+            if day not in protected or day in complete:
+                continue
+            stored = stored_totals.get(day)
+            if stored is not None and not values_close(
+                kwh,
+                stored,
+                abs_tol=PROMOTION_ABS_TOLERANCE_KWH,
+                rel_tol=PROMOTION_REL_TOLERANCE,
+            ):
+                raise PsegStatisticsConflictError(
+                    f"Daily export total {kwh:.4f} kWh for {day.isoformat()} does not "
+                    f"match the promoted hourly export total {stored:.4f} kWh; the "
+                    "export import was rejected before any export statistics were written"
+                )
+
+        existing_by_day = rows_by_day(existing)
+        promote = {
+            day: check
+            for day, check in complete.items()
+            if not day_records_match(existing_by_day.get(day, ()), check.records)
+        }
+        daily_by_start = {
+            ny_midnight_utc(day): kwh
+            for day, kwh in daily.items()
+            if day not in promote and day not in protected
+        }
+        hourly_replace = {
+            day: [{"start": record["start"], "kwh": record["kwh"]} for record in check.records]
+            for day, check in promote.items()
+        }
+        self._log_return_outcome(validations, promote)
+        if not daily_by_start and not promote:
+            return
+        rows, changed = merge_series_rows(
+            existing, daily_by_start, hourly_replace, protected, prior
+        )
+        if not changed:
+            return
+
+        mutation = {
+            "created_at": now.isoformat(),
+            "first_start": first_start.isoformat(),
+            "series": {
+                statistic_id: [[row["start"].isoformat(), row["state"], row["sum"]] for row in rows]
+            },
+            "promoted": (
+                {
+                    statistic_id: {
+                        day.isoformat(): {
+                            "total_kwh": round(check.total_kwh, STATISTICS_PRECISION),
+                            "daily_kwh": daily.get(day),
+                            "promoted_at": now.isoformat(),
+                        }
+                        for day, check in promote.items()
+                    }
+                }
+                if promote
+                else {}
+            ),
+        }
+        if not await self._async_apply_family_mutation(mutation, [(metadata, rows)], "export"):
+            return
+        _LOGGER.info(
+            "Imported %d export statistics rows (hourly days promoted: %d)",
+            len(rows),
+            len(promote),
+        )
+
+    async def _async_apply_family_mutation(
+        self,
+        mutation: dict[str, Any],
+        writes: list[tuple[StatisticMetaData, list[dict[str, Any]]]],
+        family: str,
+    ) -> bool:
+        """Journal, write, read back and commit one series family's mutation.
+
+        The same fences as the gross writer: the journal is durable before any
+        recorder write, the live pause/ownership is re-checked around the write,
+        the rows and sums are read back before the provenance commit, and any
+        failure keeps the journal for an exact replay. Returns True once committed.
+        """
+        if not self._can_mutate_statistics():
+            return False
+        try:
+            mutation_id = await self._stats_state.async_begin(mutation)
+        except Exception as err:
+            raise PsegStatisticsError(
+                f"Could not journal the {family} statistics mutation: {err}"
+            ) from err
+        if not await self._stats_state.async_wait_durable(refuse_outstanding=True):
+            raise PsegStatisticsError(
+                f"The {family} statistics journal is not durable; no recorder write was made"
+            )
+        if not self._can_mutate_statistics():
+            await self._stats_state.async_discard(mutation_id)
+            return False
+        for series_metadata, series_rows in writes:
+            async_add_external_statistics(self.hass, series_metadata, series_rows)
+        try:
+            async with asyncio.timeout(RECORDER_COMMIT_TIMEOUT):
+                await _async_wait_for_recorder_commit(self.hass)
+        except TimeoutError as err:
+            raise PsegStatisticsError(
+                f"Recorder did not commit the {family} statistics within {RECORDER_COMMIT_TIMEOUT}s"
+            ) from err
+        if not await self._async_verify_mutation(mutation):
+            raise PsegStatisticsError(
+                f"Recorder did not persist the {family} statistics; the journal was "
+                "retained for the next recovery attempt"
+            )
+        if not self._can_mutate_statistics():
+            return False
+        await self._stats_state.async_commit(mutation_id)
+        return True
+
+    def _log_return_outcome(
+        self,
+        validations: dict[date, Any],
+        promoted: dict[date, Any],
+    ) -> None:
+        """Log one value-free line about hourly export completeness."""
+        if not validations:
+            return
+        incomplete = [check for check in validations.values() if not check.complete]
+        reasons = sorted(
+            {
+                check.reason
+                for check in incomplete
+                if check.reason in STATISTICS_INCOMPLETE_REASONS
+            }
+        )
+        _LOGGER.info(
+            "PSE&G hourly export statistics: %d day(s) promoted, %d incomplete%s",
+            len(promoted),
+            len(incomplete),
+            f" ({', '.join(reasons)})" if reasons else "",
         )
 
     def _build_mutation(
