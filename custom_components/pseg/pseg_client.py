@@ -323,6 +323,26 @@ def _account_daily_return(
     return round(total, 2)
 
 
+def _combined_provenance(parts: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return label/interval provenance that holds only when it holds for every part."""
+    label_checks = [part.get("label_ok") for part in parts]
+    return {
+        "label": parts[0].get("label"),
+        "label_ok": (
+            False
+            if any(check is False for check in label_checks)
+            else True
+            if any(check is True for check in label_checks)
+            else None
+        ),
+        "interval_ok": all(part.get("interval_ok") is True for part in parts),
+        "interval_reason": next(
+            (part.get("interval_reason") for part in parts if part.get("interval_ok") is not True),
+            None,
+        ),
+    }
+
+
 def _flip_export_point(point: Any) -> Any:
     """Return an export point with its usable reading negated (others unchanged)."""
     if not isinstance(point, dict):
@@ -3199,10 +3219,12 @@ class PsegClient:
 
         Runs after :meth:`_parse_hourly_chart` accepted the same payload, so the
         meter containers are already validated. Each meter's export sibling is
-        sign-flipped and parsed by the delivered parser, so every point meets the
-        same x, DST, label and interval rules. An hour is known only when every
-        meter that delivered in it also reported export for it; otherwise it is
-        unknown, never zero. Returns ``{}`` when no meter carries export.
+        sign-flipped and parsed by the delivered parser one point at a time (see
+        :meth:`_parse_export_points`), so every point meets the same x, DST, label
+        and interval rules and a repeated hour is never summed. An hour is known
+        only when every meter that delivered in it also reported export for it;
+        otherwise it is unknown, never zero. Returns ``{}`` when no meter carries
+        export.
         """
         try:
             series_list = data["Data"]["series"]
@@ -3221,14 +3243,9 @@ class PsegClient:
             ):
                 if returned is None:
                     continue
-                flipped = {
-                    "name": name,
-                    "data": [_flip_export_point(point) for point in returned["data"]],
-                }
-                parsed = self._parse_hourly_chart({"Data": {"series": [flipped]}})
-                per_meter[meter_id] = {
-                    record["start"]: record for record in parsed["hourly_records"]
-                }
+                per_meter[meter_id] = self._parse_export_points(
+                    name, [_flip_export_point(point) for point in returned["data"]]
+                )
         except Exception as err:  # noqa: BLE001 - export is optional, delivered is not
             _LOGGER.debug("Hourly export unavailable: %s", type(err).__name__)
             return {}
@@ -3242,29 +3259,12 @@ class PsegClient:
             if not meters or any(start not in per_meter.get(m, {}) for m in meters):
                 continue
             parts = [per_meter[m][start] for m in meters]
-            label_checks = [part.get("label_ok") for part in parts]
             records.append(
                 _MeterRecord(
                     {
                         "start": start,
                         "kwh": round(sum(part["kwh"] for part in parts), STATISTICS_PRECISION),
-                        "label": parts[0].get("label"),
-                        "label_ok": (
-                            False
-                            if any(check is False for check in label_checks)
-                            else True
-                            if any(check is True for check in label_checks)
-                            else None
-                        ),
-                        "interval_ok": all(part.get("interval_ok") is True for part in parts),
-                        "interval_reason": next(
-                            (
-                                part.get("interval_reason")
-                                for part in parts
-                                if part.get("interval_ok") is not True
-                            ),
-                            None,
-                        ),
+                        **_combined_provenance(parts),
                     },
                     contributing_meter_ids=meters,
                 )
@@ -3273,6 +3273,30 @@ class PsegClient:
             "return_hourly_records": records,
             "return_hourly_granularity": self._hourly_granularity(records),
         }
+
+    def _parse_export_points(
+        self, name: str, points: list[Any]
+    ) -> dict[datetime, dict[str, Any]]:
+        """Parse one meter's sign-flipped export points into one reading per hour.
+
+        Each point goes through the delivered hourly parser on its own, so every
+        point meets the same x, DST, label and interval rules and a repeated hour
+        is seen instead of summed. An identical repeat counts once, and its
+        provenance must hold for every copy. Conflicting readings for one meter
+        and hour leave that hour unknown (so its day cannot promote), as the daily
+        path refuses to choose between conflicting readings for one day.
+        """
+        seen: dict[datetime, list[dict[str, Any]]] = {}
+        for point in points:
+            parsed = self._parse_hourly_chart({"Data": {"series": [{"name": name, "data": [point]}]}})
+            for record in parsed["hourly_records"]:
+                seen.setdefault(record["start"], []).append(record)
+        hours: dict[datetime, dict[str, Any]] = {}
+        for start, parts in seen.items():
+            if any(part["kwh"] != parts[0]["kwh"] for part in parts):
+                continue
+            hours[start] = {"start": start, "kwh": parts[0]["kwh"], **_combined_provenance(parts)}
+        return hours
 
     @staticmethod
     def _pair_return_hours_with_daily(

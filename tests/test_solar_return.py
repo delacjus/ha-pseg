@@ -423,6 +423,58 @@ def test_backfill_export_only_chunk_is_not_a_trusted_read() -> None:
     assert records == []
 
 
+def _export_day_with_repeat(repeat: dict) -> dict:
+    """24 export hours of 0.01 kWh plus one more point for an interval already seen."""
+    export = _hourly(NAME, dict.fromkeys(range(24), -0.01))
+    export["data"].append(repeat)
+    return export
+
+
+def _repeat_poll(repeat: dict):
+    daily = _payload(_daily(NAME, {"10/20/2026": 12.0}), _daily(NAME, {"10/20/2026": -0.24}))
+    hourly = _payload(_hourly(NAME, _delivered_hours()), _export_day_with_repeat(repeat))
+    result, _ = _poll(daily, hourly)
+    return result
+
+
+def test_identical_repeated_export_hour_counts_once() -> None:
+    result = _repeat_poll(_hour(DAY, 5, -0.01))
+
+    export = result["return_hourly_records"]
+    assert [r["start"] for r in export] == expected_hour_starts(DAY)
+    assert [r["kwh"] for r in export] == [0.01] * 24
+    check = validate_hourly_days(export, {DAY: 0.24}, datetime.now(UTC), days=[DAY])[DAY]
+    assert check.complete
+    assert check.total_kwh == pytest.approx(0.24)
+
+
+def test_identical_repeat_with_a_wrong_label_leaves_the_hour_unproven() -> None:
+    repeat = _hour(DAY, 5, -0.01)
+    repeat["hs"] = _hour(DAY, 6, -0.01)["hs"]
+    result = _repeat_poll(repeat)
+
+    hour = result["return_hourly_records"][5]
+    assert (hour["kwh"], hour["interval_ok"], hour["label_ok"]) == (0.01, False, False)
+    check = validate_hourly_days(
+        result["return_hourly_records"], {DAY: 0.24}, datetime.now(UTC), days=[DAY]
+    )[DAY]
+    assert not check.complete
+
+
+def test_conflicting_repeated_export_hour_is_unknown_and_never_promotes() -> None:
+    """0.01 and 0.03 for one meter and hour: neither, nor their sum, is the reading."""
+    result = _repeat_poll(_hour(DAY, 5, -0.03))
+
+    export = result["return_hourly_records"]
+    starts = expected_hour_starts(DAY)
+    assert [r["start"] for r in export] == starts[:5] + starts[6:]
+    assert {r["kwh"] for r in export} == {0.01}
+    check = validate_hourly_days(export, {DAY: 0.24}, datetime.now(UTC), days=[DAY])[DAY]
+    assert not check.complete
+    assert [r["kwh"] for r in result["hourly_records"]] == [0.5] * 24
+    assert result["history_14d"][0]["return_kwh"] == 0.24
+
+
 def test_invalid_date_negative_is_not_daily_export_sign_evidence() -> None:
     """A valid zero is published only from a series with valid-dated export."""
     delivered = _daily(NAME, {"10/20/2026": 4.0, "10/21/2026": 5.0})
