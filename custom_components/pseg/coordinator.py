@@ -64,6 +64,7 @@ from .pseg_client import (
     PsegClient,
     PsegOktaSessionExpired,
     PsegTransientError,
+    _finite_reading,
 )
 from .renewal_admission import RenewalAdmission, renewal_runtime_for
 from .statistics_hourly import (
@@ -408,6 +409,83 @@ def _resolve_statistic_metadata(statistic_id: Any) -> StatisticMetaData | None:
         metadata = build(clean_meter)
         return metadata if metadata["statistic_id"] == statistic_id else None
     return None
+
+
+_MALFORMED_JOURNAL = (
+    "Pending statistics journal is malformed; nothing was replayed and the journal "
+    "was retained"
+)
+
+
+def _journal_start(value: Any) -> datetime | None:
+    """Return a journal timestamp as an aware UTC datetime, or None when unusable."""
+    if not isinstance(value, str):
+        return None
+    try:
+        start = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if start.tzinfo is None or start.utcoffset() is None:
+        return None
+    return start.astimezone(UTC)
+
+
+def _prepare_journal_mutation(
+    mutation: Any,
+) -> list[tuple[str, StatisticMetaData, list[dict[str, Any]]]]:
+    """Validate a whole mutation and return each series' id, metadata and rows.
+
+    Runs before any readback, provenance commit or recorder submission. Every
+    statistic id must resolve to known metadata. Every series must be a nonempty
+    list of ``[start, state, sum]`` rows whose starts are aware UTC hour starts
+    (the only starts HA accepts from an external source), inside the mutation
+    window and strictly increasing, with finite numeric states and sums. Anything
+    else raises PsegStatisticsError, so recovery writes nothing and keeps the
+    journal: HA can never reject a later series after an earlier one was queued,
+    and rows that could never verify are never committed or replayed.
+    """
+    series = mutation.get("series") if isinstance(mutation, dict) else None
+    if not isinstance(series, dict) or not series:
+        raise PsegStatisticsError("Pending statistics journal has no series")
+    resolved = [
+        (statistic_id, _resolve_statistic_metadata(statistic_id), raw_rows)
+        for statistic_id, raw_rows in series.items()
+    ]
+    if any(metadata is None for _statistic_id, metadata, _raw_rows in resolved):
+        raise PsegStatisticsError(
+            "Pending statistics journal names an unrecognized statistic; "
+            "nothing was replayed and the journal was retained"
+        )
+    first_start = _journal_start(mutation.get("first_start"))
+    if first_start is None:
+        raise PsegStatisticsError(_MALFORMED_JOURNAL)
+
+    prepared: list[tuple[str, StatisticMetaData, list[dict[str, Any]]]] = []
+    for statistic_id, metadata, raw_rows in resolved:
+        if not isinstance(raw_rows, list) or not raw_rows:
+            raise PsegStatisticsError(_MALFORMED_JOURNAL)
+        stats: list[dict[str, Any]] = []
+        previous = first_start - timedelta(microseconds=1)
+        for raw_row in raw_rows:
+            if not isinstance(raw_row, (list, tuple)) or len(raw_row) != 3:
+                raise PsegStatisticsError(_MALFORMED_JOURNAL)
+            start = _journal_start(raw_row[0])
+            state = _finite_reading(raw_row[1])
+            total = _finite_reading(raw_row[2])
+            if (
+                start is None
+                or start.minute
+                or start.second
+                or start.microsecond
+                or start <= previous
+                or state is None
+                or total is None
+            ):
+                raise PsegStatisticsError(_MALFORMED_JOURNAL)
+            previous = start
+            stats.append({"start": start, "state": state, "sum": total})
+        prepared.append((statistic_id, metadata, stats))
+    return prepared
 
 
 def _normalise_daily(
@@ -1921,34 +1999,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_replay_mutation(self, mutation: dict[str, Any]) -> None:
         """Replay the exact journal rows for every series, then wait for commit.
 
-        Every statistic id and row is resolved before the first recorder submission,
-        so an unknown id or a malformed row replays nothing instead of half a batch.
+        The whole mutation is validated before the first recorder submission, so an
+        unknown id or a row HA would reject replays nothing instead of half a batch.
         """
-        series = mutation.get("series") or {}
-        if not isinstance(series, dict) or not series:
-            raise PsegStatisticsError("Pending statistics journal has no series")
-        prepared: list[tuple[str, StatisticMetaData, list[dict[str, Any]]]] = []
-        for statistic_id, raw_rows in series.items():
-            metadata = _resolve_statistic_metadata(statistic_id)
-            if metadata is None:
-                raise PsegStatisticsError(
-                    "Pending statistics journal names an unrecognized statistic; "
-                    "nothing was replayed and the journal was retained"
-                )
-            stats = []
-            for raw_start, raw_state, raw_sum in raw_rows:
-                start = datetime.fromisoformat(str(raw_start))
-                if start.tzinfo is None:
-                    start = start.replace(tzinfo=UTC)
-                stats.append(
-                    {
-                        "start": start,
-                        "state": float(raw_state),
-                        "sum": float(raw_sum),
-                    }
-                )
-            prepared.append((statistic_id, metadata, stats))
-        for statistic_id, metadata, stats in prepared:
+        for statistic_id, metadata, stats in _prepare_journal_mutation(mutation):
             async_add_external_statistics(self.hass, metadata, stats)
         try:
             async with asyncio.timeout(RECORDER_COMMIT_TIMEOUT):
@@ -1965,6 +2019,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         only the provenance commit was missing. Otherwise the exact journal rows are
         replayed idempotently and verified again. A mismatch or a pause leaves the
         journal in place for the next attempt.
+
+        Every pending mutation is validated first, before any readback: rows that
+        merely match the recorder must never commit a journal whose ids or rows
+        could not be replayed.
         """
         if not await self._stats_state.async_wait_durable(refuse_outstanding=True):
             raise PsegStatisticsError("Statistics journal is not durable yet; recovery refused")
@@ -1973,6 +2031,8 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return 0
         if not self._can_mutate_statistics():
             return 0
+        for mutation in pending.values():
+            _prepare_journal_mutation(mutation)
 
         recovered = 0
         for mutation_id, mutation in pending.items():

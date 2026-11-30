@@ -13,7 +13,12 @@ import json
 from pathlib import Path
 
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
+from homeassistant.components.recorder.models import StatisticMeanType
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    get_metadata,
+    statistics_during_period,
+)
 from homeassistant.core import HomeAssistant
 import pytest
 from pytest_homeassistant_custom_component.components.recorder.common import (
@@ -158,3 +163,69 @@ async def test_unknown_journal_on_disk_writes_nothing_and_stays_unchanged(
     assert await _metadata(hass, CONSUMPTION_ID, COST_ID, UNKNOWN_ID) == {}
     assert disk.read_bytes() == before
     assert set(coord._stats_state.pending_mutations()) == {"legacy"}
+
+
+@pytest.mark.slow
+async def test_off_hour_later_row_on_disk_writes_neither_series(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    """HA rejects a 04:30 UTC start; the consumption rows before it must not land."""
+    store = _legacy_store(CONSUMPTION_ID, COST_ID)
+    store["data"]["pending"]["legacy"]["series"][COST_ID][1][0] = "2026-10-02T04:30:00+00:00"
+    disk = tmp_path / "pseg.statistics.json"
+    disk.write_text(json.dumps(store), encoding="utf-8")
+    before = disk.read_bytes()
+    coord = _cold_coordinator(hass, disk)
+
+    with pytest.raises(PsegStatisticsError, match="malformed"):
+        await coord.async_record_statistics(
+            [{"date": "2026-10-05", "kwh": 4.0, "cost": 1.0}], meter_id="m1"
+        )
+    await async_wait_recording_done(hass)
+
+    for statistic_id in (CONSUMPTION_ID, COST_ID):
+        assert await _rows(hass, statistic_id) == []
+    assert disk.read_bytes() == before
+    assert set(coord._stats_state.pending_mutations()) == {"legacy"}
+
+
+@pytest.mark.slow
+async def test_unknown_journal_matching_live_rows_is_never_committed(
+    hass: HomeAssistant, tmp_path: Path
+) -> None:
+    """Rows already in the recorder do not let an unresolvable journal clear itself."""
+    for statistic_id in (CONSUMPTION_ID, UNKNOWN_ID):
+        async_add_external_statistics(
+            hass,
+            {
+                "has_mean": False,
+                "mean_type": StatisticMeanType.NONE,
+                "has_sum": True,
+                "name": statistic_id,
+                "source": "pseg",
+                "statistic_id": statistic_id,
+                "unit_class": "energy",
+                "unit_of_measurement": "kWh",
+            },
+            [
+                {"start": datetime.fromisoformat(start), "state": state, "sum": total}
+                for start, state, total in ENERGY_ROWS
+            ],
+        )
+    await async_wait_recording_done(hass)
+    disk = tmp_path / "pseg.statistics.json"
+    disk.write_text(json.dumps(_legacy_store(CONSUMPTION_ID, UNKNOWN_ID)), encoding="utf-8")
+    before = disk.read_bytes()
+    coord = _cold_coordinator(hass, disk)
+
+    with pytest.raises(PsegStatisticsError, match="unrecognized statistic"):
+        await coord.async_record_statistics(
+            [{"date": "2026-10-05", "kwh": 4.0, "cost": 1.0}], meter_id="m1"
+        )
+    await async_wait_recording_done(hass)
+
+    assert disk.read_bytes() == before
+    assert set(coord._stats_state.pending_mutations()) == {"legacy"}
+    # Nothing new was written behind the refused journal.
+    assert len(await _rows(hass, CONSUMPTION_ID)) == 2
+    assert await _rows(hass, COST_ID) == []

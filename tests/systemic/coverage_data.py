@@ -677,8 +677,8 @@ BASELINE_FAST = {
         "4b089cd6e5c5a4e152d7953c57011859cafb1f439023caaae5417777c11b4018",
     ),
     "tests/test_statistics_metadata.py": (
-        30,
-        "9ac22b0635574fc492ad52134da74a546fb4301c972c49fd44a81e52a8513d36",
+        49,
+        "78e6ff4796f15ee51799ff8e231bfc1cb24f48a3d417c7d08d839f32b84b5093",
     ),
     "tests/test_statistics_recorder.py": (
         60,

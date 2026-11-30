@@ -162,7 +162,25 @@ async def test_unknown_series_replays_nothing(coord, unknown_id: str) -> None:
 
 @pytest.mark.parametrize(
     "bad_row",
-    [["not-a-date", 1.0, 2.0], ["2026-10-01T04:00:00+00:00", "x", 2.0], ["2026-10-01"]],
+    [
+        pytest.param(["not-a-date", 1.0, 2.0], id="bad_date"),
+        pytest.param(["2026-10-03T04:00:00+00:00", "x", 2.0], id="text_state"),
+        pytest.param(["2026-10-01"], id="short_row"),
+        pytest.param(["2026-10-03T04:00:00+00:00", 1.0, 2.0, 3.0], id="long_row"),
+        pytest.param("2026-10-03T04:00:00+00:00", id="not_a_row"),
+        # HA accepts only hour starts: this one made it reject cost after the
+        # consumption rows were already queued.
+        pytest.param(["2026-10-02T04:30:00+00:00", 1.0, 2.0], id="off_hour_utc"),
+        # On the hour locally, 04:30 in UTC: still not a UTC hour start.
+        pytest.param(["2026-10-02T10:00:00+05:30", 1.0, 2.0], id="off_hour_offset"),
+        pytest.param(["2026-10-03T04:00:00", 1.0, 2.0], id="naive_start"),
+        pytest.param(["2026-10-03T04:00:00+00:00", float("nan"), 2.0], id="nan_state"),
+        pytest.param(["2026-10-03T04:00:00+00:00", 1.0, float("inf")], id="inf_sum"),
+        pytest.param(["2026-10-03T04:00:00+00:00", None, 2.0], id="null_state"),
+        pytest.param(["2026-10-03T04:00:00+00:00", True, 2.0], id="bool_state"),
+        pytest.param(["2026-10-02T04:00:00+00:00", 1.0, 2.0], id="duplicate_start"),
+        pytest.param(["2026-09-30T04:00:00+00:00", 1.0, 2.0], id="before_first_start"),
+    ],
 )
 async def test_malformed_later_series_replays_nothing(coord, bad_row: list) -> None:
     mutation = _journal(CONSUMPTION_ID, COST_ID)
@@ -171,11 +189,94 @@ async def test_malformed_later_series_replays_nothing(coord, bad_row: list) -> N
     with (
         patch.object(coord_mod, "async_add_external_statistics", add),
         patch.object(coord_mod, "_async_wait_for_recorder_commit", AsyncMock()),
-        pytest.raises((TypeError, ValueError)),
+        pytest.raises(PsegStatisticsError, match="malformed"),
     ):
         await coord._async_replay_mutation(mutation)
 
     add.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "first_start",
+    [None, "", "not-a-date", "2026-10-01T04:00:00", 1790827200],
+)
+async def test_malformed_mutation_window_replays_nothing(coord, first_start: object) -> None:
+    mutation = _journal(CONSUMPTION_ID, COST_ID)
+    mutation["first_start"] = first_start
+    add = MagicMock()
+    with (
+        patch.object(coord_mod, "async_add_external_statistics", add),
+        patch.object(coord_mod, "_async_wait_for_recorder_commit", AsyncMock()),
+        pytest.raises(PsegStatisticsError, match="malformed"),
+    ):
+        await coord._async_replay_mutation(mutation)
+
+    add.assert_not_called()
+
+
+async def test_empty_later_series_replays_nothing(coord) -> None:
+    mutation = _journal(CONSUMPTION_ID, COST_ID)
+    mutation["series"][COST_ID] = []
+    add = MagicMock()
+    with (
+        patch.object(coord_mod, "async_add_external_statistics", add),
+        patch.object(coord_mod, "_async_wait_for_recorder_commit", AsyncMock()),
+        pytest.raises(PsegStatisticsError, match="malformed"),
+    ):
+        await coord._async_replay_mutation(mutation)
+
+    add.assert_not_called()
+
+
+async def test_unknown_series_whose_live_rows_match_is_never_committed(coord) -> None:
+    """The matches-live shortcut must not clear a journal the resolver refuses."""
+    await coord._stats_state.async_load()
+    coord._stats_state._data["pending"]["legacy"] = _journal(
+        CONSUMPTION_ID, "pseg:m1_gas_consumption"
+    )
+    live = [
+        (datetime(2026, 10, 1, 4, tzinfo=UTC), 10.0, 110.0),
+        (datetime(2026, 10, 2, 4, tzinfo=UTC), 12.5, 122.5),
+    ]
+    add = MagicMock()
+    read = AsyncMock(return_value=live)
+    with (
+        patch.object(coord_mod, "async_add_external_statistics", add),
+        patch.object(coord_mod, "_async_wait_for_recorder_commit", AsyncMock()),
+        patch.object(coord_mod, "_async_get_series_with_sums", read),
+        patch.object(coord._stats_state, "async_wait_durable", AsyncMock(return_value=True)),
+        patch.object(coord._stats_state, "async_commit", AsyncMock()) as commit,
+        pytest.raises(PsegStatisticsError, match="unrecognized statistic"),
+    ):
+        await coord._async_recover_pending()
+
+    read.assert_not_awaited()
+    add.assert_not_called()
+    commit.assert_not_awaited()
+    assert set(coord._stats_state.pending_mutations()) == {"legacy"}
+
+
+async def test_one_malformed_pending_mutation_blocks_reading_or_replaying_any(coord) -> None:
+    """Every pending mutation is validated before the first readback or write."""
+    await coord._stats_state.async_load()
+    bad = _journal(CONSUMPTION_ID, COST_ID)
+    bad["series"][COST_ID].append(["2026-10-02T04:30:00+00:00", 1.0, 2.0])
+    coord._stats_state._data["pending"]["good"] = _journal(CONSUMPTION_ID, COST_ID)
+    coord._stats_state._data["pending"]["bad"] = bad
+    add = MagicMock()
+    read = AsyncMock(return_value=[])
+    with (
+        patch.object(coord_mod, "async_add_external_statistics", add),
+        patch.object(coord_mod, "_async_wait_for_recorder_commit", AsyncMock()),
+        patch.object(coord_mod, "_async_get_series_with_sums", read),
+        patch.object(coord._stats_state, "async_wait_durable", AsyncMock(return_value=True)),
+        pytest.raises(PsegStatisticsError, match="malformed"),
+    ):
+        await coord._async_recover_pending()
+
+    read.assert_not_awaited()
+    add.assert_not_called()
+    assert set(coord._stats_state.pending_mutations()) == {"good", "bad"}
 
 
 async def test_unknown_pending_journal_blocks_new_imports_and_is_retained(coord) -> None:
