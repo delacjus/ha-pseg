@@ -47,6 +47,7 @@ from custom_components.pseg.statistics_hourly import (
 CONSUMPTION_ID = "pseg:m1_energy_consumption"
 COST_ID = "pseg:m1_energy_cost"
 RETURN_ID = "pseg:m1_electricity_return"
+COMPENSATION_ID = "pseg:m1_electricity_return_compensation"
 
 
 @pytest.fixture(autouse=True)
@@ -322,8 +323,12 @@ async def test_missing_export_is_repaired_without_rewriting_gross(coord, hass) -
         await coord.async_record_statistics(_recs("2026-10-01", 3), meter_id="m1")
     await async_wait_recording_done(hass)
 
-    assert spy.ids == [RETURN_ID]
+    assert spy.ids == [RETURN_ID, COMPENSATION_ID]
     assert len(await _rows(hass, RETURN_ID)) == 3
+    # 2 kWh at the stored gross estimate of $2.50 / 10 kWh.
+    assert await _rows(hass, COMPENSATION_ID) == _daily_rows(
+        [("2026-10-01", 0.5), ("2026-10-02", 0.5), ("2026-10-03", 0.5)]
+    )
     for statistic_id, expected in GROSS_THREE_DAYS.items():
         assert await _rows(hass, statistic_id) == expected
 
@@ -528,6 +533,7 @@ async def test_pause_or_retire_before_the_export_write(hass, stop) -> None:
     await async_wait_recording_done(hass)
 
     assert await _rows(hass, RETURN_ID) == []
+    assert await _rows(hass, COMPENSATION_ID) == []
     assert len(await _rows(hass, CONSUMPTION_ID)) == 2
     assert not coord._stats_state.has_pending()
 
@@ -556,7 +562,9 @@ async def test_failed_export_commit_replays_after_restart_without_doubling_gross
     for statistic_id, expected in GROSS_THREE_DAYS.items():
         assert await _rows(hass, statistic_id) == expected
     pending = json.loads(disk.read_text(encoding="utf-8"))["data"]["pending"]
-    assert [list(mutation["series"]) for mutation in pending.values()] == [[RETURN_ID]]
+    assert [list(mutation["series"]) for mutation in pending.values()] == [
+        [RETURN_ID, COMPENSATION_ID]
+    ]
 
     # Restart: a new runtime loads the journal from disk and replays it first.
     first.stop_keepalive()
@@ -568,9 +576,14 @@ async def test_failed_export_commit_replays_after_restart_without_doubling_gross
         await cold.async_record_statistics(_recs("2026-10-01", 3), meter_id="m1")
     await async_wait_recording_done(hass)
 
-    assert spy.ids == [RETURN_ID]
+    # Recovery replays the journaled pair once; the repeat import then has nothing to do.
+    assert spy.ids == [RETURN_ID, COMPENSATION_ID]
     assert await _rows(hass, RETURN_ID) == _daily_rows(
         [("2026-10-01", 2.0), ("2026-10-02", 2.0), ("2026-10-03", 2.0)]
+    )
+    # Priced at the configured rate: the gross rows did not exist before that run.
+    assert await _rows(hass, COMPENSATION_ID) == _daily_rows(
+        [("2026-10-01", 0.5), ("2026-10-02", 0.5), ("2026-10-03", 0.5)]
     )
     for statistic_id, expected in GROSS_THREE_DAYS.items():
         assert await _rows(hass, statistic_id) == expected
@@ -581,10 +594,11 @@ async def test_failed_export_commit_replays_after_restart_without_doubling_gross
 async def test_oversized_export_journal_is_refused_before_any_export_write(coord, hass) -> None:
     records = _recs("2026-10-01", 3, returns={"2026-10-02": 2.4})
     hours = _export_hours("2026-10-02", 0.1)
-    # Gross is three daily rows per series (6); export needs 1 + 24 + 1 rows.
+    # Gross needs 6 rows. Return and compensation each need 26, which fit
+    # individually but exceed the cap together.
     with (
-        patch.object(statistics_state, "MAX_PENDING_ROWS", 10),
-        pytest.raises(PsegStatisticsError, match="Could not journal the export"),
+        patch.object(statistics_state, "MAX_PENDING_ROWS", 40),
+        pytest.raises(PsegStatisticsError, match="export.*52 rows, above 40"),
     ):
         await coord.async_record_statistics(
             records, meter_id="m1", return_hourly_records=hours, return_hourly_granularity="hourly"
@@ -592,6 +606,7 @@ async def test_oversized_export_journal_is_refused_before_any_export_write(coord
     await async_wait_recording_done(hass)
 
     assert await _rows(hass, RETURN_ID) == []
+    assert await _rows(hass, COMPENSATION_ID) == []
     for statistic_id, expected in GROSS_THREE_DAYS.items():
         assert await _rows(hass, statistic_id) == expected
     assert not coord._stats_state.has_pending()
@@ -601,6 +616,7 @@ async def test_oversized_export_journal_is_refused_before_any_export_write(coord
     )
     await async_wait_recording_done(hass)
     assert len(await _rows(hass, RETURN_ID)) == 26
+    assert len(await _rows(hass, COMPENSATION_ID)) == 26
 
 
 @pytest.mark.slow

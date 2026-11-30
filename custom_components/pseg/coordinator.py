@@ -877,6 +877,8 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "promoted_last_run": 0,
             "reason_counts": {},
         }
+        # New York day -> (export kWh, estimated USD, hourly coverage).
+        self._return_valuations: dict[date, tuple[float, float, bool]] = {}
         # Shared, non-secret renewal budget (attempts, cooldown, terminal reason). It
         # lives in entry.data next to the cookie jar so an options reload cannot
         # reset it, and the client spends it for both the poll and the keepalive.
@@ -1401,6 +1403,8 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                             hourly_granularity,
                             **export_hourly,
                         )
+                # Estimated export dollars only for days this entry already valued.
+                self._annotate_return_cost(data.get("history_14d"))
 
             if self._is_stale():
                 # A reauth/reload replaced this session while the poll ran: its data,
@@ -1598,9 +1602,10 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         complete, carries positive interval-start evidence and its total agrees with
         the daily total. A promoted day is never overwritten by a daily retry.
 
-        The optional solar export series (``return_kwh`` on daily records plus the
-        paired export hours) is reconciled after the gross pair under the same
-        lock, on its own rows and in its own journal mutation.
+        The optional solar export family (``return_kwh`` on daily records plus the
+        paired export hours, and its estimated compensation) is reconciled after
+        the gross pair under the same lock, on its own rows and in its own journal
+        mutation.
         """
         if not records and not hourly_records:
             return
@@ -1609,6 +1614,26 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return
 
         async with self._stats_lock:
+            if not self._can_mutate_statistics():
+                return
+            await self._stats_state.async_load()
+            if not self._can_mutate_statistics():
+                return
+            # Finish a crashed or timed-out mutation of either family before
+            # reconciling new data, so a daily retry can never land on top of a
+            # half-written day and the rate snapshot below reads settled rows.
+            await self._async_recover_pending()
+            if not self._can_mutate_statistics():
+                return
+            # Export compensation is priced from the gross states as they stand
+            # before this run's gross write can re-estimate them.
+            daily_return = _normalise_daily_return(records)
+            clean_meter = _clean_meter_id(meter_id or self._get_meter_id())
+            rates = (
+                await self._async_snapshot_return_rates(min(daily_return), clean_meter)
+                if daily_return
+                else None
+            )
             if not self._can_mutate_statistics():
                 return
             gross_conflict: PsegStatisticsConflictError | None = None
@@ -1621,9 +1646,14 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # and may still be reconciled; the gross conflict is re-raised.
                 gross_conflict = err
             try:
-                await self._async_record_return_locked(
-                    records, meter_id, return_hourly_records or [], return_hourly_granularity
-                )
+                if rates is not None:
+                    await self._async_record_return_locked(
+                        daily_return,
+                        clean_meter,
+                        return_hourly_records or [],
+                        return_hourly_granularity,
+                        rates,
+                    )
             except Exception as export_err:
                 if gross_conflict is None:
                     raise
@@ -1643,15 +1673,7 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         clean_meter = re.sub(r"[^a-z0-9_]+", "_", str(meter_id).lower()).strip("_") or "meter"
         consumption_statistic_id = f"{DOMAIN}:{clean_meter}_energy_consumption"
         cost_statistic_id = f"{DOMAIN}:{clean_meter}_energy_cost"
-        await self._stats_state.async_load()
-        if not self._can_mutate_statistics():
-            return
-
-        # Finish a crashed or timed-out mutation before reconciling new data, so a
-        # daily retry can never land on top of a half-written day.
-        await self._async_recover_pending()
-        if not self._can_mutate_statistics():
-            return
+        # The caller loaded the journal and recovered pending work under this lock.
 
         now = dt_util.utcnow()
         daily = _normalise_daily(records, self.client.price_per_kwh)
@@ -1885,34 +1907,64 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             clean_meter,
         )
 
+    async def _async_snapshot_return_rates(
+        self,
+        first_day: date,
+        clean_meter: str,
+    ) -> _ReturnRates:
+        """Snapshot the gross rate evidence for export compensation; lock held.
+
+        Taken after pending recovery and before this run's gross write, which may
+        re-estimate those very days at today's configured rate. Restricted to this
+        entry's estimated gross pair from the first New York day carrying export.
+        The configured fallback rate is captured once here for the whole import.
+        A recorder read error is carried to the export family, which then refuses
+        its own reconciliation; only absent or unusable rows fall back.
+        """
+        fallback = sanitized_price_per_kwh(self.client.price_per_kwh, warn=False)
+        consumption_metadata, cost_metadata = _statistic_metadata(clean_meter)
+        first_start = ny_midnight_utc(first_day)
+        try:
+            consumption = await _async_get_stats_from(
+                self.hass, consumption_metadata["statistic_id"], first_start
+            )
+            cost = await _async_get_stats_from(self.hass, cost_metadata["statistic_id"], first_start)
+        except PsegStatisticsError as err:
+            return _ReturnRates({}, fallback, err)
+        return _ReturnRates(_gross_day_rates(consumption, cost), fallback, None)
+
     async def _async_record_return_locked(
         self,
-        records: list[dict[str, Any]],
-        meter_id: str | None,
+        daily: dict[date, float],
+        clean_meter: str,
         hourly_records: list[dict[str, Any]],
         hourly_granularity: str,
+        rates: _ReturnRates,
     ) -> None:
-        """Reconcile the optional solar export series; caller holds the entry lock.
+        """Reconcile the optional solar export family; caller holds the entry lock.
 
-        The same model as the gross pair, evaluated only on export evidence: its
-        own first New York midnight and strictly-prior sum, its own stored rows,
-        its own pending/promoted/detected days and its own journal mutation. A
-        gross row never proves an export row exists, so a missing export day is
-        repaired independently, and nothing here can change the gross rows.
+        The export kWh follows the same model as the gross pair, evaluated only on
+        export evidence: its own first New York midnight and strictly-prior sum,
+        its own stored rows, its own pending/promoted/detected days. A gross row
+        never proves an export row exists, so a missing export day is repaired
+        independently, and nothing here can change the gross rows.
+
+        The estimated compensation (USD) follows the export rows day by day (see
+        _plan_return_compensation) with its own prior sum and stored rows; an
+        export row never proves a compensation row exists, and the reverse. Both
+        series share one journal mutation from one first start, so a crash can
+        never leave a compensation day priced for a different export quantity.
+        Only a series that actually changes is journaled.
         """
-        daily = _normalise_daily_return(records)
-        if not daily:
-            return
-        meter_id = meter_id or self._get_meter_id()
-        clean_meter = re.sub(r"[^a-z0-9_]+", "_", str(meter_id).lower()).strip("_") or "meter"
+        if rates.error is not None:
+            raise PsegStatisticsError(
+                "Could not read the gross statistics that price export compensation; "
+                "no export statistics were written"
+            ) from rates.error
         metadata = _return_statistic_metadata(clean_meter)
         statistic_id = metadata["statistic_id"]
-        await self._stats_state.async_load()
-        if not self._can_mutate_statistics():
-            return
-        # Normally a no-op (the gross path recovered first); never write behind an
-        # unfinished mutation of either family.
-        await self._async_recover_pending()
+        compensation_metadata = _return_compensation_metadata(clean_meter)
+        compensation_id = compensation_metadata["statistic_id"]
         if not self._can_mutate_statistics():
             return
 
@@ -1926,12 +1978,15 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         first_start = min(ny_midnight_utc(day) for day in daily)
 
         existing = await _async_get_stats_from(self.hass, statistic_id, first_start)
-        # A stored export row off the hourly grid (or without a state) can be
-        # neither replaced nor re-sent, so any mutation touching or re-chaining
-        # its day would fail readback and leave a journal that blocks every later
-        # import, gross included. Keep that day and every earlier one as stored
-        # and reconcile only the days after it.
-        frozen = unreplaceable_days(existing)
+        existing_compensation = await _async_get_stats_from(
+            self.hass, compensation_id, first_start
+        )
+        # A stored row of either series off the hourly grid (or without a state)
+        # can be neither replaced nor re-sent, so any mutation touching or
+        # re-chaining its day would fail readback and leave a journal that blocks
+        # every later import, gross included. Keep that day and every earlier one
+        # as stored in both series and reconcile only the days after it.
+        frozen = unreplaceable_days(existing) | unreplaceable_days(existing_compensation)
         if frozen:
             last_frozen = max(frozen)
             _LOGGER.warning(
@@ -1940,13 +1995,21 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "earlier export days were kept unchanged",
                 len(frozen),
             )
+            for day in frozen:
+                self._return_valuations.pop(day, None)
             daily = {day: kwh for day, kwh in daily.items() if day > last_frozen}
             complete = {day: check for day, check in complete.items() if day > last_frozen}
             if not daily:
                 return
             first_start = min(ny_midnight_utc(day) for day in daily)
             existing = [row for row in existing if row[0] >= first_start]
+            existing_compensation = [
+                row for row in existing_compensation if row[0] >= first_start
+            ]
         prior = await _async_get_last_stat_before(self.hass, statistic_id, first_start)
+        prior_compensation = await _async_get_last_stat_before(
+            self.hass, compensation_id, first_start
+        )
         if not self._can_mutate_statistics():
             return
 
@@ -1993,20 +2056,40 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             for day, check in promote.items()
         }
         self._log_return_outcome(validations, promote)
-        if not daily_by_start and not promote:
-            return
         rows, changed = merge_series_rows(
             existing, daily_by_start, hourly_replace, protected, prior
         )
-        if not changed:
+        export_states = {row["start"]: row["state"] for row in rows}
+        compensation_states, counts = _plan_return_compensation(
+            export_states,
+            existing,
+            existing_compensation,
+            rates.gross,
+            rates.fallback,
+        )
+        compensation_rows = chain_rows(compensation_states, prior_compensation)
+        compensation_changed = compensation_states != dict(existing_compensation)
+        self._log_compensation_outcome(counts)
+
+        series: dict[str, list[list[Any]]] = {}
+        writes: list[tuple[StatisticMetaData, list[dict[str, Any]]]] = []
+        for series_metadata, series_rows, series_changed in (
+            (metadata, rows, changed),
+            (compensation_metadata, compensation_rows, compensation_changed),
+        ):
+            if series_changed:
+                series[series_metadata["statistic_id"]] = [
+                    [row["start"].isoformat(), row["state"], row["sum"]] for row in series_rows
+                ]
+                writes.append((series_metadata, series_rows))
+        if not series:
+            self._remember_return_valuations(export_states, compensation_states)
             return
 
         mutation = {
             "created_at": now.isoformat(),
             "first_start": first_start.isoformat(),
-            "series": {
-                statistic_id: [[row["start"].isoformat(), row["state"], row["sum"]] for row in rows]
-            },
+            "series": series,
             "promoted": (
                 {
                     statistic_id: {
@@ -2018,17 +2101,99 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         for day, check in promote.items()
                     }
                 }
-                if promote
+                if promote and changed
                 else {}
             ),
         }
-        if not await self._async_apply_family_mutation(mutation, [(metadata, rows)], "export"):
+        if not await self._async_apply_family_mutation(mutation, writes, "export"):
             return
+        self._remember_return_valuations(export_states, compensation_states)
         _LOGGER.info(
-            "Imported %d export statistics rows (hourly days promoted: %d)",
-            len(rows),
+            "Imported %d export and %d export compensation statistics rows "
+            "(hourly days promoted: %d)",
+            len(rows) if changed else 0,
+            len(compensation_rows) if compensation_changed else 0,
             len(promote),
         )
+
+    def _remember_return_valuations(
+        self,
+        export_states: dict[datetime, float | None],
+        compensation_states: dict[datetime, float | None],
+    ) -> None:
+        """Keep the newest days' settled export kWh and estimated dollars.
+
+        Only a day whose compensation rows cover exactly its export rows counts;
+        the card reads these through the published daily history.
+        """
+        compensation_by_day = rows_by_day(list(compensation_states.items()))
+        for day, export_rows in rows_by_day(list(export_states.items())).items():
+            dollar_rows = compensation_by_day.get(day, [])
+            starts = [start for start, _ in export_rows]
+            kwh = _day_state_total(export_rows)
+            dollars = _day_state_total(dollar_rows)
+            if (
+                starts != [start for start, _ in dollar_rows]
+                or not _is_complete_day(day, starts)
+                or kwh is None
+                or dollars is None
+                or (kwh == 0 and dollars > 0)
+            ):
+                self._return_valuations.pop(day, None)
+                continue
+            self._return_valuations[day] = (
+                round(kwh, STATISTICS_PRECISION),
+                round(dollars, STATISTICS_PRECISION),
+                len(starts) > 1,
+            )
+        for day in sorted(self._return_valuations)[:-_RETURN_VALUATION_DAYS]:
+            self._return_valuations.pop(day, None)
+
+    def _annotate_return_cost(self, history: Any) -> None:
+        """Add ``return_cost`` to published daily history that has a matching estimate.
+
+        A day gets the estimated export dollars only when this entry already
+        valued the same export quantity; otherwise the field stays absent and the
+        card shows export dollars as unknown.
+        """
+        if not isinstance(history, list):
+            return
+        for record in history:
+            if not isinstance(record, dict):
+                continue
+            record.pop("return_cost", None)
+            day = parse_day(record.get("date"))
+            kwh = _usable_state(record.get("return_kwh"))
+            valuation = self._return_valuations.get(day) if day is not None else None
+            if kwh is None or valuation is None:
+                continue
+            valued_kwh, dollars, hourly = valuation
+            if hourly:
+                matches = (kwh > 0) == (valued_kwh > 0) and values_close(
+                    kwh, valued_kwh, abs_tol=promotion_tolerance(valued_kwh)
+                )
+            else:
+                matches = round(kwh, STATISTICS_PRECISION) == valued_kwh
+            if matches:
+                record["return_cost"] = dollars
+
+    def _log_compensation_outcome(self, counts: dict[str, int]) -> None:
+        """Log value-free counts about export compensation pricing."""
+        priced = counts["gross_rate"] + counts["configured_rate"] + counts["revalued"]
+        if priced:
+            _LOGGER.info(
+                "PSE&G export compensation: %d day(s) priced from the gross estimate, "
+                "%d from the configured rate, %d corrected at their own rate",
+                counts["gross_rate"],
+                counts["configured_rate"],
+                counts["revalued"],
+            )
+        if counts["discrepancy"]:
+            _LOGGER.warning(
+                "PSE&G export compensation: %d day(s) kept their stored estimate "
+                "because the stored export and compensation rows do not match",
+                counts["discrepancy"],
+            )
 
     async def _async_apply_family_mutation(
         self,
