@@ -41,6 +41,7 @@ This fork deliberately does **not** adopt:
 - **Hourly Statistics**: Live since release 1.6.0. Automatically promotes complete days to hourly External Statistics with strict validation guards.
 - **Cost Estimation**: Estimates daily electricity costs in USD (`sensor.pseg_electricity_cost`) using your configured $/kWh rate.
 - **Home Assistant Energy Dashboard**: Native External Long-Term Statistics (LTS) support for both consumption and cost.
+- **Solar Return to Grid**: On net-metered (solar) accounts, energy returned to the grid gets its own statistic, plus an optional estimated compensation statistic in USD (see [Solar: Return to Grid](#solar-return-to-grid)).
 - **Historical Backfill**: Built-in action (`pseg.backfill_history`) to backfill up to 2 years of historical daily usage and cost into Home Assistant Energy statistics.
 - **Configurable Rate**: Set your estimated electricity rate ($/kWh) in integration Options at any time.
 - **Outdoor Temperature**: Records daily low, average, and high temperatures reported alongside meter readings (`sensor.pseg_outdoor_temperature`).
@@ -202,6 +203,43 @@ The integration imports external long-term statistics for both electricity consu
 
 The Energy Dashboard will reflect your electricity consumption and estimated costs.
 
+### Solar: Return to Grid
+
+Net-metered (solar) accounts get two more statistics alongside consumption and cost.
+
+| Statistic | Unit | What it is |
+|---|---|---|
+| `pseg:<meter_id>_electricity_return` | kWh | Energy returned to the grid, from the portal's export reading |
+| `pseg:<meter_id>_electricity_return_compensation` | USD | **Estimated** value of that energy (named "PSE&G Electricity Return Compensation (Estimated)") |
+
+`<meter_id>` is the same account ID as in `pseg:<meter_id>_energy_consumption`, so each PSE&G entry has its own pair. They appear only after the portal shows an export reading, so a non-solar account never gets them.
+
+Add them in Home Assistant's Energy dashboard settings.
+
+1. Navigate to **Settings** > **Dashboards** > **Energy**.
+2. In the **Electricity grid** section, add a **Return to grid** source.
+3. Select `pseg:<meter_id>_electricity_return`.
+4. *(Optional)* For compensation, choose the option that uses an existing statistic tracking the total money received, and select `pseg:<meter_id>_electricity_return_compensation`. The option names differ between Home Assistant versions.
+5. Click **Save**.
+
+How the estimate works:
+
+- Each day of returned energy is valued at that day's **estimated import rate**: the stored estimated cost divided by the stored kWh for the same New York day, read before the import changes anything. When that day has no usable estimate (no stored consumption and cost, zero cents, or rows that do not line up), the integration uses your configured price per kWh at the time of the import. A configured price of 0 gives $0.
+- Re-imports, backfills and changes to the configured rate preserve previously valued days. If PSE&G corrects an already-valued day's returned kWh, the integration uses that day's previous rate when the stored rows support it. When an unchanged daily total is promoted to hourly rows, its dollar total is split over the hours.
+- The recorder tracks compensation to six decimals. Card tooltips show dollars to the cent.
+- Portal cost evidence (`pseg.set_cost_mode`) is never used for this estimate.
+
+Backfill: `pseg.backfill_history` also imports daily returned energy for the requested range and values every day that does not have a compensation value yet. Days already valued keep their value. A day the portal does not report export for stays empty (a gap), never zero.
+
+Limitations:
+
+- Your bill shows your actual net-metering credit and any payout. The compensation statistic is an import-rate estimate.
+- Solar behavior was tested with synthetic portal data and Home Assistant's recorder. Live solar accounts remain unverified.
+- Days with very little usage give a coarse daily rate, because the stored daily cost estimate is rounded to cents.
+- A missing or unusable export reading leaves that day without return or compensation statistics; the next import that carries the reading fills it in.
+
+To stop using these statistics, remove them from the Energy dashboard. Rollback and recovery steps are in [Hourly Statistics Documentation](docs/hourly-statistics.md#solar-export-statistic).
+
 ### Cost Estimation and Roadmap
 
 - **Estimated Cost Today**: The current cost entity (`sensor.pseg_electricity_cost`) and statistics series (`pseg:<meter_id>_energy_cost`) calculate costs as an estimate: `kWh × configured rate` (set in integration Options, defaulting to $0.247/kWh).
@@ -237,11 +275,28 @@ entity: sensor.pseg_electricity_consumption
 | `entity` | string | `sensor.pseg_electricity_consumption` | Primary consumption entity |
 | `toggle_entity` | string | `input_boolean.pseg_display_dollars` | Optional helper entity to switch between kWh and dollar view |
 | `range_toggle_entity` | string | `input_boolean.pseg_chart_14d` | Optional helper entity to switch between 7-day and 14-day chart view |
-| `cost_per_kwh` | number | `0.247` | Override effective rate in card calculations |
+| `cost_per_kwh` | number | `0.247` | Override effective rate in card calculations (import only; never applied to solar export compensation) |
+| `solar_view` | string | `split` | Solar accounts only: `split` draws import above and export below a zero line, `net` draws import minus export. See [Solar card views](#solar-card-views). |
 | `next_update_entity` | string | same account as `entity` | Entity holding the next scheduled fetch timestamp. Defaults to the one from the same account as `entity`. |
 | `connection_status_entity` | string | same account as `entity` | Connection status entity; shows re-authentication banner when `auth_required`. Defaults to the one from the same account as `entity`, so with two accounts each card shows its own status. |
 | `show_next_update` | boolean | `false` | Display next scheduled fetch timestamp beside the meter label |
 | `popup_hash` | string | `null` | URL hash to open a custom popup card on tap. When omitted, tapping opens standard entity dialog. |
+
+### Solar card views
+
+When the daily history contains an export reading (`return_kwh`, including an observed 0), the card switches to a solar view. Histories without one render exactly as before.
+
+- `solar_view: split` (default): import above and export below one zero line, both on the same scale. An observed zero export is a thin line; an unavailable export is a dashed box. The header keeps the gross Usage, Avg, Proj and Rate stats and adds Export for the latest day.
+- `solar_view: net`: one signed bar per day (import minus export). A day with a missing leg is shown as unknown and left out of the net averages. The cycle projection is omitted in this view.
+- Dollar mode: import dollars use the same estimate as before (`cost_per_kwh` or the derived rate). Export dollars come only from the day's `return_cost` (the estimated compensation) and are shown as unknown when it is missing. All solar dollar values are labelled as estimates.
+
+```yaml
+type: custom:pseg-energy-card
+entity: sensor.pseg_electricity_consumption
+solar_view: net
+```
+
+The daily history attribute (`history_14d`) carries `return_kwh` on days with an export reading and `return_cost` when the coordinator has a settled estimate for that quantity. If imports are paused after a restart, the card can still show export kWh while estimates are unavailable.
 
 ## Stopping Statistics Imports (Rollback)
 
