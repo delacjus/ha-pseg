@@ -344,6 +344,40 @@ def _statistic_metadata(
     )
 
 
+# Journal replay resolves metadata only through this table of recognized suffixes,
+# longest first. An id outside it is refused before any recorder write: guessing
+# would replay rows under another series' name and unit.
+_STATISTIC_METADATA_BY_SUFFIX: tuple[tuple[str, Callable[[str], StatisticMetaData]], ...] = (
+    ("_energy_consumption", lambda clean_meter: _statistic_metadata(clean_meter)[0]),
+    ("_energy_cost", lambda clean_meter: _statistic_metadata(clean_meter)[1]),
+)
+_CLEAN_METER_RE = re.compile(r"[a-z0-9_]+")
+
+
+def _resolve_statistic_metadata(statistic_id: Any) -> StatisticMetaData | None:
+    """Return the exact metadata for a recognized statistic id, or None.
+
+    Legacy consumption/cost ids resolve to the same metadata the writer uses, so a
+    journal left by an older release replays unchanged.
+    """
+    if not isinstance(statistic_id, str):
+        return None
+    body = statistic_id.removeprefix(f"{DOMAIN}:")
+    if body == statistic_id:
+        return None
+    for suffix, build in sorted(
+        _STATISTIC_METADATA_BY_SUFFIX, key=lambda item: len(item[0]), reverse=True
+    ):
+        if not body.endswith(suffix):
+            continue
+        clean_meter = body.removesuffix(suffix)
+        if not _CLEAN_METER_RE.fullmatch(clean_meter):
+            return None
+        metadata = build(clean_meter)
+        return metadata if metadata["statistic_id"] == statistic_id else None
+    return None
+
+
 def _normalise_daily(
     records: list[dict[str, Any]],
     price_per_kwh: float,
@@ -1585,22 +1619,22 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return True
 
     async def _async_replay_mutation(self, mutation: dict[str, Any]) -> None:
-        """Replay the exact journal rows for both series, then wait for commit."""
+        """Replay the exact journal rows for every series, then wait for commit.
+
+        Every statistic id and row is resolved before the first recorder submission,
+        so an unknown id or a malformed row replays nothing instead of half a batch.
+        """
         series = mutation.get("series") or {}
         if not isinstance(series, dict) or not series:
             raise PsegStatisticsError("Pending statistics journal has no series")
+        prepared: list[tuple[str, StatisticMetaData, list[dict[str, Any]]]] = []
         for statistic_id, raw_rows in series.items():
-            clean_meter = (
-                statistic_id.removeprefix(f"{DOMAIN}:")
-                .removesuffix("_energy_consumption")
-                .removesuffix("_energy_cost")
-            )
-            consumption_metadata, cost_metadata = _statistic_metadata(clean_meter)
-            metadata = (
-                consumption_metadata
-                if statistic_id.endswith("_energy_consumption")
-                else cost_metadata
-            )
+            metadata = _resolve_statistic_metadata(statistic_id)
+            if metadata is None:
+                raise PsegStatisticsError(
+                    "Pending statistics journal names an unrecognized statistic; "
+                    "nothing was replayed and the journal was retained"
+                )
             stats = []
             for raw_start, raw_state, raw_sum in raw_rows:
                 start = datetime.fromisoformat(str(raw_start))
@@ -1613,6 +1647,8 @@ class PsegDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         "sum": float(raw_sum),
                     }
                 )
+            prepared.append((statistic_id, metadata, stats))
+        for statistic_id, metadata, stats in prepared:
             async_add_external_statistics(self.hass, metadata, stats)
         try:
             async with asyncio.timeout(RECORDER_COMMIT_TIMEOUT):

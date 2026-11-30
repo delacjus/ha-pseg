@@ -668,6 +668,10 @@ BASELINE_FAST = {
         28,
         "4b089cd6e5c5a4e152d7953c57011859cafb1f439023caaae5417777c11b4018",
     ),
+    "tests/test_statistics_metadata.py": (
+        30,
+        "9ac22b0635574fc492ad52134da74a546fb4301c972c49fd44a81e52a8513d36",
+    ),
     "tests/test_statistics_recorder.py": (
         60,
         "869b17dfa938db152bd818e5ad2df11c33a0d01d5e8d706d229cea91c1b70621",
@@ -716,6 +720,7 @@ BASELINE_MODULE_MARKS = {
     "tests/stats_suite/test_fault_harness.py": (),
     "tests/stats_suite/test_fault_points.py": (),
     "tests/stats_suite/test_interval_table.py": (),
+    "tests/stats_suite/test_journal_metadata_recorder.py": (),
     "tests/stats_suite/test_reference_model.py": (),
     "tests/stats_suite/test_store_schema.py": (),
     "tests/systemic/test_dispatch_fence.py": (),
@@ -768,6 +773,7 @@ BASELINE_MODULE_MARKS = {
     "tests/test_session_lifecycle.py": (),
     "tests/test_statistics.py": (),
     "tests/test_statistics_hourly.py": (),
+    "tests/test_statistics_metadata.py": (),
     "tests/test_statistics_recorder.py": (),
     "tests/test_stats_baseline.py": (),
 }
