@@ -142,6 +142,96 @@ def _contributing_meter_ids(records: Iterable[Any]) -> list[str]:
     return seen
 
 
+def _finite_reading(y: Any) -> float | None:
+    """Return a chart y reading as a finite float, or None when it is unusable.
+
+    Bools, non-numbers, NaN/inf and ints beyond float range (which make
+    float() and math.isfinite() raise OverflowError) are all unusable readings,
+    never a reason to fail the whole chart.
+    """
+    if isinstance(y, bool) or not isinstance(y, (int, float)):
+        return None
+    try:
+        value = float(y)
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _series_numeric_values(series: dict[str, Any]) -> list[float]:
+    """Return finite numeric y readings from a chart series, ignoring bool/malformed."""
+    raw_points = series.get("data")
+    if not isinstance(raw_points, list):
+        return []
+    values: list[float] = []
+    for pt in raw_points:
+        if not isinstance(pt, dict):
+            continue
+        value = _finite_reading(pt.get("y"))
+        if value is not None:
+            values.append(value)
+    return values
+
+
+def _is_signed_export_values(values: list[float]) -> bool:
+    """Return True when usable values are all nonpositive with at least one negative."""
+    return bool(values) and all(v <= 0 for v in values) and any(v < 0 for v in values)
+
+
+def _select_delivered_series(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Select the delivered series from one meter's exact-name series group.
+
+    Net-metered solar accounts expose two series with the same ``Meter #...`` name:
+    delivered (>= 0) and received (<= 0). Prefer the first series whose usable
+    finite numeric readings are all nonnegative with at least one positive value,
+    then the first all-zero series. A single series retains legacy downstream
+    validation; in a paired group, a nonpositive series with a strictly negative
+    reading never feeds delivered data.
+    """
+    if len(candidates) == 1:
+        # Non-solar accounts: keep the legacy path's validation order untouched.
+        return candidates[0]
+    classified = [(series, _series_numeric_values(series)) for series in candidates]
+    for series, vals in classified:
+        if vals and all(v >= 0 for v in vals) and any(v > 0 for v in vals):
+            return series
+    for series, vals in classified:
+        if vals and all(v >= 0 for v in vals):
+            return series
+    for series, vals in classified:
+        if not _is_signed_export_values(vals):
+            return series
+    return None
+
+
+def _group_and_select_delivered_series(
+    validated_series: list[tuple[str, str, dict[str, Any]]],
+    *,
+    scope: str = "",
+) -> list[tuple[str, str, dict[str, Any] | None]]:
+    """Group validated meter series by meter ID and choose the delivered series per meter."""
+    groups: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    for meter_id, name, series in validated_series:
+        if meter_id not in groups:
+            groups[meter_id] = (name, [series])
+        elif name == groups[meter_id][0]:
+            groups[meter_id][1].append(series)
+        else:
+            _LOGGER.debug("Skipping duplicate %smeter series for %s", scope, meter_id)
+
+    selected: list[tuple[str, str, dict[str, Any] | None]] = []
+    for meter_id, (first_name, candidates) in groups.items():
+        if len(candidates) > 1:
+            _LOGGER.debug(
+                "Selecting delivered %smeter series for %s among %d duplicate-name series",
+                scope,
+                meter_id,
+                len(candidates),
+            )
+        selected.append((meter_id, first_name, _select_delivered_series(candidates)))
+    return selected
+
+
 # Path fragments that mean "you were sent to sign in" (portal or Okta).
 _SIGNIN_PATH_MARKERS = ("/signin", "/sign-in", "/login")
 # Portal paths that mean the request was bounced into the SSO handshake.
@@ -2750,7 +2840,7 @@ class PsegClient:
         label_ok: dict[datetime, bool | None] = {}
         interval_ok: dict[datetime, bool] = {}
         interval_reason: dict[datetime, str | None] = {}
-        seen_meters: set[str] = set()
+        validated_series: list[tuple[str, str, dict[str, Any]]] = []
         invalid = 0
 
         for series in series_list:
@@ -2765,24 +2855,22 @@ class PsegClient:
             raw_points = series.get("data")
             if raw_points is not None and not isinstance(raw_points, list):
                 raise PsegTransientError("Malformed meter data series for hourly statistics.")
-            meter_id = match.group(1)
-            if meter_id in seen_meters:
-                _LOGGER.debug("Skipping duplicate hourly meter series for %s", meter_id)
+            validated_series.append((match.group(1), name, series))
+
+        for meter_id, _name, selected in _group_and_select_delivered_series(
+            validated_series, scope="hourly "
+        ):
+            if selected is None:
                 continue
-            seen_meters.add(meter_id)
+            raw_points = selected.get("data")
 
             for point in raw_points or []:
                 if not isinstance(point, dict):
                     invalid += 1
                     continue
                 x = point.get("x")
-                y = point.get("y")
-                if (
-                    isinstance(y, bool)
-                    or not isinstance(y, (int, float))
-                    or not math.isfinite(y)
-                    or y < 0
-                ):
+                y = _finite_reading(point.get("y"))
+                if y is None or y < 0:
                     invalid += 1
                     continue
                 if (
@@ -2955,6 +3043,7 @@ class PsegClient:
         active_name: str | None = None
         active_x = -1
         meter_ids: list[str] = []
+        validated_series: list[tuple[str, str, dict[str, Any]]] = []
         for s in series_list:
             if not isinstance(s, dict):
                 continue
@@ -2969,11 +3058,13 @@ class PsegClient:
             raw_points = s.get("data")
             if raw_points is not None and not isinstance(raw_points, list):
                 raise PsegTransientError("Malformed meter data series from chart data")
-            meter_id = match.group(1)
-            if meter_id in meter_ids:
-                _LOGGER.debug("Skipping duplicate meter series for meter %s", meter_id)
-                continue
+            validated_series.append((match.group(1), name, s))
+
+        for meter_id, name, selected in _group_and_select_delivered_series(validated_series):
             meter_ids.append(meter_id)
+            if selected is None:
+                continue
+            raw_points = selected.get("data")
             # Daily data has one reading per meter and local date. Repeated
             # points must not inflate totals; conflicting repeats cannot safely
             # be resolved by choosing either value or adding them together.
@@ -2988,11 +3079,10 @@ class PsegClient:
                 except TypeError, ValueError:
                     _LOGGER.debug("Skipping meter %s point with invalid date", meter_id)
                     continue
-                y = pt.get("y")
-                if isinstance(y, bool) or not isinstance(y, (int, float)) or not math.isfinite(y):
+                usage = _finite_reading(pt.get("y"))
+                if usage is None:
                     _LOGGER.debug("Skipping meter %s point with non-numeric usage", meter_id)
                     continue
-                usage = float(y)
                 if date_iso in meter_days:
                     if meter_days[date_iso] != usage:
                         raise PsegTransientError(

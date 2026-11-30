@@ -620,7 +620,17 @@ async def run_selfcheck_case(
                     entry_data=snap.entry_data,
                     persisted_jar=snap.persisted_jar,
                     renewal_admission=snap.renewal_admission,
-                    flows=(MappingProxyType({"flow_id": "synth_reauth"}),),
+                    flows=(
+                        MappingProxyType(
+                            {
+                                "flow_id": "synth_reauth",
+                                "handler": "pseg",
+                                "context": MappingProxyType(
+                                    {"source": "reauth", "entry_id": driver.entry.entry_id}
+                                ),
+                            }
+                        ),
+                    ),
                     issues=(),
                     sensors=snap.sensors,
                     rows=snap.rows,
@@ -646,12 +656,12 @@ async def run_selfcheck_case(
         elif case_id == "stale_issue_dismissal":
             if active:
                 v = oracle.evaluate_i9(
-                    {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": False}
+                    {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": True}
                 )
                 oracle.violations.extend(v)
             else:
                 v = oracle.evaluate_i9(
-                    {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": True}
+                    {"auth_loss": True, "has_reauth_flow": True}
                 )
                 oracle.violations.extend(v)
             observed_before = False

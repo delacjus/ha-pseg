@@ -46,6 +46,7 @@ from tests.support.boundaries import (
     reserve_inflight_renewal,
 )
 from tests.support.factory import exit_boundary
+from tests.support.oracle import has_entry_reauth_flow
 from tests.support.portal import Gate, Reply
 from tests.support.synthetic import build_synthetic_daily_chart, build_synthetic_hourly_chart
 from tests.systemic.coverage_data import (
@@ -262,13 +263,26 @@ async def test_retired_keepalive_cannot_dismiss_successor_issue_after_export_awa
             hass.config_entries.async_update_entry(
                 driver.entry, data={**driver.entry.data, "cookies": successor}
             )
-            old._raise_auth_issues("SYNTH_P210_SUCCESSOR_AUTH_REQUIRED")
-            issue_id = f"reauth_required_{driver.entry.entry_id}"
-            assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+            from homeassistant.components import persistent_notification
+
+            from custom_components.pseg.pseg_client import PsegClient
+
+            new = PsegDataUpdateCoordinator(
+                hass,
+                PsegClient(portal_cookies="MM_SID=x"),
+                dict(driver.entry.data),
+                config_entry=driver.entry,
+            )
+            new._raise_auth_issues("SYNTH_P210_SUCCESSOR_AUTH_REQUIRED")
+            notification_id = f"pseg_reauth_{driver.entry.entry_id}"
+            assert notification_id in hass.data.get(persistent_notification.DOMAIN, {})
+            assert ir.async_get(hass).async_get_issue(
+                DOMAIN, f"reauth_required_{driver.entry.entry_id}"
+            ) is None
             gate.proceed()
             await asyncio.wait_for(task, timeout=10)
-            assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None, (
-                "retired keepalive dismissed successor's issue after export await"
+            assert notification_id in hass.data.get(persistent_notification.DOMAIN, {}), (
+                "retired keepalive dismissed successor's notification after export await"
             )
             assert old.auth_required is True
         finally:
@@ -670,7 +684,9 @@ async def test_loaded_admission_has_the_correct_public_outcome(hass, reason):
             assert driver.coordinator.auth_required, (
                 "corrupt admission keepalive did not ask for human sign-in"
             )
-            assert (await driver.snapshot()).flows or (await driver.snapshot()).issues
+            assert has_entry_reauth_flow(
+                (await driver.snapshot()).flows, driver.entry.entry_id
+            )
             return
         await driver.poll()
         posts = [
@@ -692,7 +708,9 @@ async def test_loaded_admission_has_the_correct_public_outcome(hass, reason):
             assert driver.coordinator.auth_required, (
                 "uncertain/spent budget did not ask for human sign-in"
             )
-            assert (await driver.snapshot()).flows or (await driver.snapshot()).issues
+            assert has_entry_reauth_flow(
+                (await driver.snapshot()).flows, driver.entry.entry_id
+            )
 
     ending = await run_focused_auth_case(hass, case, entry_data=entry_data)
     assert ending.success

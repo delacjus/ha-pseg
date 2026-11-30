@@ -399,7 +399,14 @@
         "evidence": "Hourly ChartData x is read as the America/New_York wall-clock hour start encoded as UTC epoch ms (ny_wall_ms_to_utc) instead of a true UTC instant; a fall-back ambiguous hour yields point_reason dst_ambiguous and the day stays daily; a spring-forward nonexistent hour is skipped; interval proof now needs BOTH hs labels to be strict MM/DD/YYYY naming the start NY date (end same or next day). Live evidence recorded in 00ba6b3: 0/288 mismatched hours against the 15-minute portal CSV and daily sums equal to the PSEG app totals on 9/9 days.",
         "reviewer": "Codex review R2 SHIP on 00ba6b3 (commit message records R1 FIX: over-broad label gate)"
       },
-      "approved_deltas": []
+      "approved_deltas": [
+        {
+          "old_sha256": "8f2be174584fe6bd128ce165cfaf57b2d864ae5b358d151b39336cfdc5a506d4",
+          "new_sha256": "ed3d9a3033a1c8d2901bcdef1c2e5b39e7a3d09709e894187aa618a92e3fde0d",
+          "evidence": "A1 delivered-series selection: select the delivered series per meter's exact-name group via _group_and_select_delivered_series after validating every meter-series container, leaving downstream point/date/DST/label validation untouched; point readings go through _finite_reading so an int beyond float range counts as one invalid point instead of raising OverflowError.",
+          "reviewer": "Codex gpt-6.2-sol review R3 APPROVE at 7a49f6d (KB 08764a44-4fc2-4c44-9a1b-202611290004)"
+        }
+      ]
     }
   ],
   "reviewed_exclusions": [

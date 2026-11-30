@@ -482,8 +482,8 @@ BASELINE_FAST = {
         "9dadfe4e25dfcca8246aa0857852cc6cabde9a349a1719e2395e4643954a7985",
     ),
     "tests/systemic/test_oracle_contract.py": (
-        21,
-        "8ed99a7f15ca8f143e564ce4dfb94fc32016f62f67674e1bc86b96a89c88938b",
+        26,
+        "0046b72032aeab026caf2d5e94990c7e9bc42afa4d769e677cacdb33da89a653",
     ),
     "tests/systemic/test_oracle_real_driver.py": (
         15,
@@ -558,8 +558,8 @@ BASELINE_FAST = {
         "8213663bc1429dc6b4a5eb7fa4daa327cfb611fc54a5b30095c11bbeaf8a445b",
     ),
     "tests/test_coordinator.py": (
-        25,
-        "e2014a98cb616e16670c6d955917a80b3dc26a2d036ae74c1b3780301d9e2c43",
+        30,
+        "7e608086a401cb8573074c1a5e8044dac8a3c38de3e303bbfaac0d931785c572",
     ),
     "tests/test_cost_contract.py": (
         18,
@@ -605,7 +605,10 @@ BASELINE_FAST = {
         92,
         "e5865ae29d34d7ceefc2ab9a16537c1df676703342a8df75b5984b40adfcfb4c",
     ),
-    "tests/test_init.py": (15, "f348cdb1d28b93d85efc8c693d3c4dad6b09abaeecb245ac349d9201d4effa62"),
+    "tests/test_init.py": (
+        16,
+        "a97d7ed5a33014644a035be17d5a0a5f8ca52a7b4534bc5273f2c6219070d6d9",
+    ),
     "tests/test_local_keepalive.py": (
         29,
         "d66762af0791f0e9c20b687ad958bcf1ce83a2c2c95f783f90e6fb9ee0b288e1",
@@ -623,8 +626,8 @@ BASELINE_FAST = {
         "71230b3ba553548398c220e5cb34ee76230f6d93bee719a99fd084fdb7ffc36c",
     ),
     "tests/test_pseg_client.py": (
-        128,
-        "90ee90aa08fd190d420275621fcea4c605d7c178fb2f3f89d65300023747e4af",
+        143,
+        "27d686dc86e83d3459245b571a13321fdd89a1babe7bcf49ba12ab1bc1c539d9",
     ),
     "tests/test_release_check.py": (
         47,
@@ -662,8 +665,8 @@ BASELINE_FAST = {
         "22ff641501a44de254d0c7a4874daa0542e7dfdb017d31db0a23eff0c5bde3d7",
     ),
     "tests/test_statistics_hourly.py": (
-        27,
-        "82805593436adbb78ca54535104dac81ed2160890464232bfa40904b30a2fe92",
+        28,
+        "4b089cd6e5c5a4e152d7953c57011859cafb1f439023caaae5417777c11b4018",
     ),
     "tests/test_statistics_recorder.py": (
         60,
@@ -1086,7 +1089,7 @@ REVIEWED_ASSERTION_BODIES = {
     'tests/independent/auth_r1/test_independent_auth_r1.py::test_probe_rotation_is_rolled_back_after_transient_renewal':
         '10479e42c9cf259bcf4639967ffb94e8066f865ae5617f29dabbd533d106bf1d',
     'tests/independent/auth_r1/test_independent_auth_r1.py::test_retired_keepalive_cannot_dismiss_replacement_auth_issue':
-        'dbca8236a646fed2ce5d29903b26ee2d9e30c82141a840e2b60cb63f6c6d4efc',
+        '9f15824f38a44301b3415711dd36e24d7afafdcf49e38072e310b229dc1925c0',
     'tests/independent/auth_r1/test_independent_auth_r1.py::test_success_without_rotation_does_not_authorize_transient_retry':
         '51ca4658dac0dfbf77161371060979197f1bee2710a1afba44f0099e23f9c147',
     'tests/independent/auth_r1/test_independent_auth_r1.py::test_uncertain_metadata_refuses':
@@ -1096,7 +1099,7 @@ REVIEWED_ASSERTION_BODIES = {
     'tests/independent/auth_r2/test_independent_auth_r2.py::test_d2_runtime_poll_in_cooldown_is_auth_failure_and_kills_poll_schedule':
         '05487a43a18b5ec50fa85f384e33563aa0ca42f6eab44080ef2f15439f073187',
     'tests/independent/auth_r2/test_independent_auth_r2.py::test_d3_uncertain_state_never_prompts_human':
-        'd2c23780740a38cf65007cd3d85965d78d723377576bb955937334a3d5cc2543',
+        '2a727eade087c68e656061c2c6e0fb50ab1e0b3666a764da68b53eeaa212884f',
     'tests/independent/auth_r2/test_independent_auth_r2.py::test_d4_rotation_seen_on_plain_dashboard_rearms_next_renewal':
         '6a5c243d0402e1ce9db5bcbf5f3a6c08952be24e169a61156d30850f96459a96',
     'tests/independent/auth_r2/test_independent_auth_r2_extra.py::test_e3_security_step_seen_by_poll_fallback_does_not_stop_keepalive_cookie_retry':
@@ -1174,7 +1177,7 @@ REVIEWED_ASSERTION_BODIES = {
     'tests/systemic/test_auth_systemic_catalog.py::test_hourly_stage_cookie_is_rolled_back_when_data_fails':
         'ab21d032e3ce250a5f59f140a21fae40082c49a952df85970ea6ace31e3d8e84',
     'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome':
-        '3113b6d3d4c3aaf73f116df63815a3219c2712bbfa34ab2ed9986f84909c188f',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     'tests/systemic/test_auth_systemic_catalog.py::test_login_json_security_step_is_latched_and_durable':
         '2a3f310576998506b12649151058831df4c8f4296ca8c75d59b1a3d1a8ca1569',
     'tests/systemic/test_auth_systemic_catalog.py::test_old_checkpoint_cannot_overwrite_human_successor':
@@ -1192,7 +1195,7 @@ REVIEWED_ASSERTION_BODIES = {
     'tests/systemic/test_auth_systemic_catalog.py::test_replacement_inherits_the_inflight_entry_reservation':
         'd1597eb4e80e8428b348e0179b9cf717aa59f8a41c84a733130bb69c0e4e7553',
     'tests/systemic/test_auth_systemic_catalog.py::test_retired_keepalive_cannot_dismiss_successor_issue_after_export_await':
-        '0160de1b9d9a200eb5f0fe6ec398fee9c1a7ec34bac0b66a0a262b053a0cd990',
+        '02254ed86bef9adab2b2aeaba0360f47b86248858e04a4336118b577aeeee8da',
     'tests/systemic/test_auth_systemic_catalog.py::test_uncertain_midsequence_admission_refuses_publication':
         '37a7b54f8a0f8da2febc86b8d21a0b056f62e2eb04afc8a0c52ed205de53e240',
     'tests/systemic/test_auth_systemic_catalog.py::test_valid_history_chunk_publishes_immutable_checkpoint':
@@ -1211,7 +1214,7 @@ REVIEWED_ASSERTION_BODIES = {
     'tests/test_auth_review_r2_regressions.py::test_confirmed_slide_with_a_domain_copy_is_not_a_renewal_rotation':
         '3518416e563140c0481911a66316affe110418d139dc9e4cd73799664aa712e0',
     'tests/test_auth_review_r2_regressions.py::test_corrupt_budget_prompts_the_normal_reauth_flow':
-        'cf9c3358e522a96e2c619734550fd986125cdcd33aa27eacc0f68df89a495f19',
+        '07154c5fa0b3bac314202189529baff2b7448dddbe4280700345012babd459e8',
     'tests/test_auth_review_r2_regressions.py::test_poll_during_an_earned_retry_cooldown_keeps_the_schedule':
         '01af0cc84bf8e0ec86d2e41f9efd1e2e6e8d85129412acb1f9a0ff38a54cc09f',
     'tests/test_auth_review_r2_regressions.py::test_poll_keeps_the_verified_renewal_after_a_post_renewal_hiccup':
@@ -1296,7 +1299,7 @@ REVIEWED_ASSERTION_BODIES = {
     'tests/test_auth_review_regressions.py::test_replacement_uses_live_reservation_instead_of_stale_persisted_copy':
         '3ffa3252fd6ff6e450b82ada8fce75e6b8214af462d7509e5ea8339433f8a21e',
     'tests/test_auth_review_regressions.py::test_retired_keepalive_cannot_dismiss_replacement_auth_issue':
-        'dbca8236a646fed2ce5d29903b26ee2d9e30c82141a840e2b60cb63f6c6d4efc',
+        '9f15824f38a44301b3415711dd36e24d7afafdcf49e38072e310b229dc1925c0',
     'tests/test_auth_review_regressions.py::test_retirement_between_reservation_and_immediate_dispatch_sends_nothing':
         '8d8fc6868dcd386d7f92bb0991d3284d410e2463005c07545531e2838492c2d8',
     'tests/test_auth_review_regressions.py::test_success_without_rotation_does_not_authorize_transient_retry':
@@ -1326,11 +1329,11 @@ SYSTEMIC_AUTH_DETECTORS = {
     ),
     '10-cooldown-is-transient': (
         'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome[cooldown]',
-        '3113b6d3d4c3aaf73f116df63815a3219c2712bbfa34ab2ed9986f84909c188f',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     ),
     '11-uncertain-fails-closed': (
         'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome[uncertain]',
-        '3113b6d3d4c3aaf73f116df63815a3219c2712bbfa34ab2ed9986f84909c188f',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     ),
     '12-confirmed-generation': (
         'tests/systemic/test_auth_systemic_catalog.py::test_confirmed_remember_slide_is_not_a_second_renewal_generation[host]',
@@ -1378,7 +1381,7 @@ SYSTEMIC_AUTH_DETECTORS = {
     ),
     '22-exhausted-no-password-fallback': (
         'tests/systemic/test_auth_systemic_catalog.py::test_loaded_admission_has_the_correct_public_outcome[exhausted]',
-        '3113b6d3d4c3aaf73f116df63815a3219c2712bbfa34ab2ed9986f84909c188f',
+        '812f7acf3fe9d7027fee2bf046562f831f52940a5e2bbd26202cf9cb32cc56da',
     ),
     '23-optional-hourly-jar-quarantine': (
         'tests/systemic/test_auth_systemic_catalog.py::test_focused_chart_response_contract[hourly-empty]',
@@ -1454,7 +1457,7 @@ SYSTEMIC_AUTH_DETECTORS = {
     ),
     '4-post-await-retirement': (
         'tests/systemic/test_auth_systemic_catalog.py::test_retired_keepalive_cannot_dismiss_successor_issue_after_export_await',
-        '0160de1b9d9a200eb5f0fe6ec398fee9c1a7ec34bac0b66a0a262b053a0cd990',
+        '02254ed86bef9adab2b2aeaba0360f47b86248858e04a4336118b577aeeee8da',
     ),
     '40-history-chunk-acceptance-checkpoint': (
         'tests/systemic/test_auth_systemic_catalog.py::test_valid_history_chunk_publishes_immutable_checkpoint',

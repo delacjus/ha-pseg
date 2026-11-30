@@ -28,7 +28,7 @@ from custom_components.pseg.pseg_client import PsegError
 from tests.support.expectation import Checkpoint, ExpectationState
 from tests.support.factory import ClientFactory, ClientRegistry
 from tests.support.lifecycle import LifecycleDriver, run_case, script_healthy_portal
-from tests.support.oracle import Oracle
+from tests.support.oracle import Oracle, has_entry_reauth_flow
 from tests.support.portal import Reply, ScriptedPortal
 from tests.systemic.test_lifecycle_driver import _create_test_entry
 
@@ -256,7 +256,7 @@ async def run_scenario_probe(
                     "oracle_rows_equal": before.rows == after.rows,
                 }
             elif scenario == "missing_reauth":
-                bad = not after.flows and not after.issues
+                bad = not has_entry_reauth_flow(after.flows, driver.entry.entry_id)
                 facts = {"flows": len(after.flows), "issues": len(after.issues)}
             elif scenario == "untyped":
                 bad = type(driver.coordinator.last_exception).__name__ == "ValueError"

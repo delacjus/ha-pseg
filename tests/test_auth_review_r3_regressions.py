@@ -460,13 +460,18 @@ async def test_poll_with_spent_generation_asks_for_auth_immediately(hass):
     try:
         await coord.async_refresh()
         await hass.async_block_till_done()
+        from homeassistant.components import persistent_notification
+
         assert coord.auth_required is True
         assert coord.status == "auth_required"
         assert len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
         issue = ir.async_get(hass).async_get_issue(
             DOMAIN, f"reauth_required_{entry.entry_id}"
         )
-        assert issue is not None
+        assert issue is None
+        assert f"pseg_reauth_{entry.entry_id}" in hass.data.get(
+            persistent_notification.DOMAIN, {}
+        )
         assert portal.renewal_http() == 0
     finally:
         unsub()

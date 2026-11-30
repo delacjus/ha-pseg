@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
 
+from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -84,7 +85,7 @@ async def test_request_exception_raises_update_failed(hass: HomeAssistant) -> No
 
 
 async def test_okta_session_expired_raises_config_entry_auth_failed(hass: HomeAssistant) -> None:
-    """Test Okta widget or expired session raises ConfigEntryAuthFailed and creates repair issue."""
+    """Test Okta widget or expired session raises ConfigEntryAuthFailed and linked notification."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=2,
@@ -106,14 +107,18 @@ async def test_okta_session_expired_raises_config_entry_auth_failed(hass: HomeAs
     assert coord.status == "auth_required"
 
     issue = ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}")
-    assert issue is not None
-    assert issue.severity == ir.IssueSeverity.ERROR
+    assert issue is None
+    notif = hass.data.get(persistent_notification.DOMAIN, {}).get(f"pseg_reauth_{entry.entry_id}")
+    assert notif is not None
+    assert "(/config/integrations/integration/pseg)" in notif["message"]
+    assert "**Re-authenticate**" in notif["message"]
+    assert "CAPTCHA" in notif["message"]
 
 
 async def test_successful_update_dismisses_auth_issues_and_persists_cookies(
     hass: HomeAssistant,
 ) -> None:
-    """Test successful update clears auth issues and updates entry with rotated cookies."""
+    """Test successful update clears notification, legacy repair issue, and updates cookies."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         version=2,
@@ -126,6 +131,15 @@ async def test_successful_update_dismisses_auth_issues_and_persists_cookies(
     coord = PsegDataUpdateCoordinator(hass, client, dict(entry.data), config_entry=entry)
     coord.auth_required = True
     coord._raise_auth_issues("Initial expired state")
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"reauth_required_{entry.entry_id}",
+        is_fixable=False,
+        is_persistent=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="reauth_required",
+    )
 
     sample_data = {
         "meter": "Meter 12345",
@@ -149,7 +163,8 @@ async def test_successful_update_dismisses_auth_issues_and_persists_cookies(
     assert coord.auth_required is False
     assert coord.status == "connected"
 
-    # Issue dismissed
+    # Both persistent notification and legacy issue dismissed
+    assert f"pseg_reauth_{entry.entry_id}" not in hass.data.get(persistent_notification.DOMAIN, {})
     issue = ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}")
     assert issue is None
 
@@ -204,7 +219,7 @@ async def test_keepalive_detects_expired_okta_session(hass: HomeAssistant) -> No
 
 
 async def test_keepalive_expiry_starts_reauth_once(hass: HomeAssistant) -> None:
-    """Okta expiry seen by the keepalive starts one reauth flow and a non-fixable issue."""
+    """Okta expiry seen by the keepalive starts one reauth flow and linked notification."""
     entry = MockConfigEntry(
         domain=DOMAIN, version=2, unique_id="12345", data={CONF_OKTA_COOKIES: "idx=test"}
     )
@@ -228,15 +243,17 @@ async def test_keepalive_expiry_starts_reauth_once(hass: HomeAssistant) -> None:
     assert flows[0]["context"]["entry_id"] == entry.entry_id
 
     issue = ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}")
-    assert issue is not None
-    assert issue.is_fixable is False
+    assert issue is None
+    notif = hass.data.get(persistent_notification.DOMAIN, {}).get(f"pseg_reauth_{entry.entry_id}")
+    assert notif is not None
+    assert "(/config/integrations/integration/pseg)" in notif["message"]
 
 
 async def test_recovered_keepalive_clears_sticky_auth_state(hass: HomeAssistant) -> None:
     """A keepalive that succeeds again clears auth_required/status and the prompt.
 
     Before this fix only a successful poll cleared them, so a session that recovered
-    kept showing "auth required" (plus repair/notification) until the next 4-hour poll.
+    kept showing "auth required" (plus notification/legacy repair) until the next 4-hour poll.
     """
     entry = MockConfigEntry(
         domain=DOMAIN, version=2, unique_id="12345", data={CONF_OKTA_COOKIES: "idx=test"}
@@ -245,14 +262,23 @@ async def test_recovered_keepalive_clears_sticky_auth_state(hass: HomeAssistant)
     client = PsegClient(okta_cookies="idx=test")
     coord = PsegDataUpdateCoordinator(hass, client, dict(entry.data), config_entry=entry)
 
-    # A failed poll left the sticky state behind.
+    # A failed poll left the sticky state behind (and a legacy issue from an older version).
     client._mark_auth_failure(AUTH_REASON_OKTA_SESSION_EXPIRED)
     coord.auth_required = True
     coord.status = "auth_required"
     coord._raise_auth_issues("Authentication expired")
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"reauth_required_{entry.entry_id}",
+        is_fixable=False,
+        is_persistent=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="reauth_required",
+    )
     await hass.async_block_till_done()
     notification_id = f"pseg_reauth_{entry.entry_id}"
-    assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}")
+    assert notification_id in hass.data.get(persistent_notification.DOMAIN, {})
 
     def recovered() -> bool:
         client._mark_session_ok()  # the portal served /Dashboard again
@@ -324,9 +350,7 @@ async def test_stale_keepalive_does_not_clear_auth_state(hass: HomeAssistant) ->
 
     assert coord.auth_required is True
     assert coord.status == "auth_required"
-    assert (
-        ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}") is not None
-    )
+    assert f"pseg_reauth_{entry.entry_id}" in hass.data.get(persistent_notification.DOMAIN, {})
 
 
 async def test_retired_poll_auth_failure_does_not_start_reauth(hass: HomeAssistant) -> None:
@@ -347,6 +371,7 @@ async def test_retired_poll_auth_failure_does_not_start_reauth(hass: HomeAssista
 
     assert coord.auth_required is False
     assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}") is None
+    assert f"pseg_reauth_{entry.entry_id}" not in hass.data.get(persistent_notification.DOMAIN, {})
 
 
 async def test_backfill_of_old_range_leaves_sensor_data_alone(hass: HomeAssistant) -> None:
@@ -766,3 +791,211 @@ async def test_cost_permit_is_reserved_before_fetch(hass: HomeAssistant) -> None
     assert observed_permit_ids[0] != "unreserved"
     # Under mutant reserve_after_fetch, store readiness is still "ready" during fetch
     assert observed_store_readiness[0] == "budget_exhausted_for_today"
+
+
+async def test_raise_auth_issues_clears_legacy_repair_issue_while_notifying(
+    hass: HomeAssistant,
+) -> None:
+    """Raising a new auth notification removes any legacy repair issue immediately."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        unique_id="12345",
+        data={CONF_OKTA_COOKIES: "idx=test"},
+    )
+    entry.add_to_hass(hass)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"reauth_required_{entry.entry_id}",
+        is_fixable=False,
+        is_persistent=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="reauth_required",
+    )
+    client = PsegClient(okta_cookies="idx=test")
+    coord = PsegDataUpdateCoordinator(hass, client, dict(entry.data), config_entry=entry)
+    coord.auth_required = True
+    coord._raise_auth_issues("expired")
+
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}") is None
+    notif = hass.data.get(persistent_notification.DOMAIN, {}).get(f"pseg_reauth_{entry.entry_id}")
+    assert notif is not None
+    assert "[Settings > Devices & Services > PSE&G](/config/integrations/integration/pseg)" in notif["message"]
+    assert "**Re-authenticate**" in notif["message"]
+    assert "CAPTCHA" in notif["message"]
+
+
+async def test_backfill_auth_expiry_starts_reauth_notifies_and_persists_session(
+    hass: HomeAssistant,
+) -> None:
+    """Terminal session expiry in backfill starts reauth, notifies, clears legacy issue, and hands off."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=2,
+        unique_id="12345",
+        data={
+            "cookies": [
+                {"name": "MM_SID", "value": "OLD", "domain": PORTAL_HOST, "path": "/", "secure": True}
+            ]
+        },
+    )
+    entry.add_to_hass(hass)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"reauth_required_{entry.entry_id}",
+        is_fixable=False,
+        is_persistent=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="reauth_required",
+    )
+    client = PsegClient(cookie_list=list(entry.data["cookies"]))
+    coord = PsegDataUpdateCoordinator(hass, client, dict(entry.data), config_entry=entry)
+
+    def expired_backfill(_start: str, _end: str, _chunk: int) -> list:
+        client.session.cookies.set("MM_SID", "RENEWED", domain=PORTAL_HOST, path="/")
+        client.cookies_confirmed = True
+        client._capture_confirmed_session()
+        client._mark_auth_failure(AUTH_REASON_OKTA_SESSION_EXPIRED)
+        raise PsegOktaSessionExpired("session expired in backfill")
+
+    with (
+        patch.object(client, "fetch_history_range", side_effect=expired_backfill),
+        pytest.raises(PsegOktaSessionExpired, match="session expired in backfill"),
+    ):
+        await coord.async_backfill_history("2026-10-01", "2026-10-02")
+    await hass.async_block_till_done()
+
+    assert coord.auth_required is True
+    assert coord.status == "auth_required"
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}") is None
+    assert f"pseg_reauth_{entry.entry_id}" in hass.data.get(persistent_notification.DOMAIN, {})
+    flows = [
+        f
+        for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if f["context"]["source"] == "reauth"
+    ]
+    assert len(flows) == 1
+    assert flows[0]["context"]["entry_id"] == entry.entry_id
+    # Confirmed session handoff still ran in finally before propagation.
+    assert any(c["value"] == "RENEWED" for c in entry.data["cookies"])
+
+
+async def test_backfill_dedupes_repeated_expiry_and_ignores_transient_or_retired(
+    hass: HomeAssistant,
+) -> None:
+    """Repeated expiry deduplicates; transient errors and retired owners create no prompt."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, unique_id="12345", data={CONF_OKTA_COOKIES: "idx=test"}
+    )
+    entry.add_to_hass(hass)
+    client = PsegClient(okta_cookies="idx=test")
+    coord = PsegDataUpdateCoordinator(hass, client, dict(entry.data), config_entry=entry)
+
+    # 1. Transient error creates no notification or reauth flow.
+    with (
+        patch.object(client, "fetch_history_range", side_effect=PsegTransientError("503")),
+        pytest.raises(PsegTransientError),
+    ):
+        await coord.async_backfill_history("2026-10-01", "2026-10-02")
+    await hass.async_block_till_done()
+    assert coord.auth_required is False
+    assert f"pseg_reauth_{entry.entry_id}" not in hass.data.get(persistent_notification.DOMAIN, {})
+    assert hass.config_entries.flow.async_progress_by_handler(DOMAIN) == []
+
+    # 2. Repeated terminal expiry starts one flow and one notification.
+    with patch.object(client, "fetch_history_range", side_effect=PsegOktaSessionExpired("expired")):
+        with pytest.raises(PsegOktaSessionExpired):
+            await coord.async_backfill_history("2026-10-01", "2026-10-02")
+        await hass.async_block_till_done()
+        with pytest.raises(PsegOktaSessionExpired):
+            await coord.async_backfill_history("2026-10-01", "2026-10-02")
+        await hass.async_block_till_done()
+
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert len(flows) == 1
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}") is None
+
+    # 3. Retired coordinator does not mutate auth state or start prompts.
+    entry2 = MockConfigEntry(
+        domain=DOMAIN, version=2, unique_id="67890", data={CONF_OKTA_COOKIES: "idx=two"}
+    )
+    entry2.add_to_hass(hass)
+    client2 = PsegClient(okta_cookies="idx=two")
+    retired = PsegDataUpdateCoordinator(hass, client2, dict(entry2.data), config_entry=entry2)
+    retired._stopped = True
+    with (
+        patch.object(client2, "fetch_history_range", side_effect=PsegOktaSessionExpired("retired")),
+        pytest.raises(PsegOktaSessionExpired),
+    ):
+        await retired.async_backfill_history("2026-10-01", "2026-10-02")
+    await hass.async_block_till_done()
+    assert retired.auth_required is False
+    assert f"pseg_reauth_{entry2.entry_id}" not in hass.data.get(persistent_notification.DOMAIN, {})
+    assert all(f["context"]["entry_id"] != entry2.entry_id for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN))
+
+
+async def test_setup_auth_failure_starts_built_in_reauth_without_custom_issue(
+    hass: HomeAssistant,
+) -> None:
+    """Initial setup ConfigEntryAuthFailed triggers HA's built-in reauth flow and notification."""
+    entry = MockConfigEntry(
+        domain=DOMAIN, version=2, unique_id="12345", data={CONF_OKTA_COOKIES: "idx=test"}
+    )
+    entry.add_to_hass(hass)
+
+    with patch(
+        "custom_components.pseg.pseg_client.PsegClient.fetch_energy_data",
+        side_effect=PsegOktaSessionExpired("expired at setup"),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id) is False
+        await hass.async_block_till_done()
+
+    flows = [
+        f
+        for f in hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+        if f["context"]["source"] == "reauth"
+    ]
+    assert len(flows) == 1
+    assert flows[0]["context"]["entry_id"] == entry.entry_id
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry.entry_id}") is None
+    assert f"pseg_reauth_{entry.entry_id}" in hass.data.get(persistent_notification.DOMAIN, {})
+
+
+async def test_second_entry_auth_isolation(hass: HomeAssistant) -> None:
+    """Auth expiry and legacy cleanup on one entry never alter a second entry."""
+    entry_a = MockConfigEntry(
+        domain=DOMAIN, version=2, unique_id="11111", data={CONF_OKTA_COOKIES: "idx=a"}
+    )
+    entry_b = MockConfigEntry(
+        domain=DOMAIN, version=2, unique_id="22222", data={CONF_OKTA_COOKIES: "idx=b"}
+    )
+    entry_a.add_to_hass(hass)
+    entry_b.add_to_hass(hass)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"reauth_required_{entry_b.entry_id}",
+        is_fixable=False,
+        is_persistent=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="reauth_required",
+    )
+
+    client_a = PsegClient(okta_cookies="idx=a")
+    coord_a = PsegDataUpdateCoordinator(hass, client_a, dict(entry_a.data), config_entry=entry_a)
+    client_b = PsegClient(okta_cookies="idx=b")
+    coord_b = PsegDataUpdateCoordinator(hass, client_b, dict(entry_b.data), config_entry=entry_b)
+
+    with patch.object(client_a, "keepalive", side_effect=PsegOktaSessionExpired("expired")):
+        await coord_a._async_keepalive(datetime.now(UTC))
+        await hass.async_block_till_done()
+
+    assert coord_a.auth_required is True
+    assert coord_b.auth_required is False
+    assert f"pseg_reauth_{entry_a.entry_id}" in hass.data.get(persistent_notification.DOMAIN, {})
+    assert f"pseg_reauth_{entry_b.entry_id}" not in hass.data.get(persistent_notification.DOMAIN, {})
+    assert ir.async_get(hass).async_get_issue(DOMAIN, f"reauth_required_{entry_b.entry_id}") is not None
+    flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert [f["context"]["entry_id"] for f in flows] == [entry_a.entry_id]

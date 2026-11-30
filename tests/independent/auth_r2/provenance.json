@@ -9,7 +9,8 @@
     "Preserve C5 expectation history documented in PROVENANCE.md and test_r2_adversarial.py.orig.txt",
     "Normalize cross-test import to stable tests.independent.auth_r2 package path",
     "Apply independent test marker via conftest and module pytestmark",
-    "Inherit root custom integration and statistics fixtures"
+    "Inherit root custom integration and statistics fixtures",
+    "Superseded test_d3_uncertain_state_never_prompts_human: the custom reauth_required repair issue was removed (upstream sidprax/ha-pseg#26). The disjunction 'flow or issue or auth_required' became a strict conjunction 'reauth flow and pseg_reauth_<entry> notification and auth_required' plus 'no custom issue'. Strictly stronger."
   ],
   "sources": [
     {
@@ -56,7 +57,7 @@
     },
     {
       "relative_path": "test_independent_auth_r2.py",
-      "sha256": "6148a7f8fdfe33af2f87707ffa9df63519cde66d617f09c7dfa52c5b21bd6c0b"
+      "sha256": "d2ba8a1f0477c954f204d6fd85701ad4a35b2a6b87322cd19a53f0415559f887"
     },
     {
       "relative_path": "test_independent_auth_r2_extra.py",

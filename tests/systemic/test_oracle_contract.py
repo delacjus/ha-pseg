@@ -42,6 +42,7 @@ from tests.support.lifecycle import (
 from tests.support.oracle import (
     Oracle,
     ViolationCode,
+    has_entry_reauth_flow,
 )
 from tests.support.portal import Dispatch, FrozenCookie, Reply, ScriptedPortal
 
@@ -295,6 +296,60 @@ def test_i9_requires_timer_dispatch_not_direct_call() -> None:
     assert len(violations_direct) == 1
     assert violations_direct[0].code == ViolationCode.I9
     assert "direct_coordinator_call" in violations_direct[0].message
+
+    # Case C: Obsolete repair issue alone never satisfies I9 without a reauth flow
+    issue_only_violations = oracle.evaluate_i9(
+        {"auth_loss": True, "has_reauth_flow": False, "has_repair_issue": True}
+    )
+    assert len(issue_only_violations) == 1
+    assert issue_only_violations[0].code == ViolationCode.I9
+
+
+def test_i9_reauth_flow_must_belong_to_the_failing_entry() -> None:
+    """A setup flow or another entry's reauth never proves this entry asked for sign-in."""
+    own = {"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_a"}}
+    setup = {"handler": "pseg", "context": {"source": "user"}}
+    other = {"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_b"}}
+
+    assert has_entry_reauth_flow((own,), "entry_a")
+    assert has_entry_reauth_flow((setup, other, own), "entry_a")
+    assert not has_entry_reauth_flow((setup,), "entry_a")
+    assert not has_entry_reauth_flow((other,), "entry_a")
+    assert not has_entry_reauth_flow((setup, other), "entry_a")
+    assert not has_entry_reauth_flow((), "entry_a")
+    assert not has_entry_reauth_flow((own,), None)
+
+
+@pytest.mark.parametrize(
+    ("flows", "expect_i9"),
+    [
+        ((), True),
+        (({"handler": "pseg", "context": {"source": "user"}},), True),
+        (({"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_b"}},), True),
+        (({"handler": "pseg", "context": {"source": "reauth", "entry_id": "entry_a"}},), False),
+    ],
+    ids=["no_flow", "setup_flow", "other_entry_reauth", "own_reauth"],
+)
+def test_i9_observe_step_requires_the_failing_entrys_reauth(flows, expect_i9) -> None:
+    """The live observer, not just the helper, rejects wrong-entry and setup flows."""
+    driver = SimpleNamespace(
+        hass=object(),
+        entry=SimpleNamespace(entry_id="entry_a", state=ConfigEntryState.LOADED),
+        coordinator=SimpleNamespace(
+            auth_required=True,
+            _unsub_keepalive=object(),
+            last_update_success=False,
+            last_exception=None,
+        ),
+        portal=SimpleNamespace(dispatches=[]),
+        renewal_events=(),
+        auth_sends=(),
+        last_advance_timer_dispatches=None,
+    )
+    oracle = Oracle()
+    violations = oracle.observe_step(driver, "failure", _make_dummy_snapshot(flows=flows))
+    i9 = [v for v in violations if v.code == ViolationCode.I9]
+    assert bool(i9) is expect_i9, [str(v) for v in violations]
 
 
 def test_i12_checks_both_series_and_journal() -> None:
